@@ -9,6 +9,86 @@ import { enqueueKnowledgeIndexing } from './knowledgeBase.service';
 
 const tracer = trace.getTracer('brandcore-dna-service');
 
+// Runs the Python crawl agent locally via subprocess - only works where
+// .venv/bin/python actually exists (Docker/local dev, see Dockerfile).
+// Vercel's Node serverless functions have no Python runtime, so production
+// there instead calls a separately-hosted copy of this same script over
+// HTTP (see runRemoteCrawl below) - set CRAWLER_SERVICE_URL to switch.
+async function runLocalPythonCrawl(url: string): Promise<any> {
+  const pythonPath = path.join(process.cwd(), '.venv/bin/python');
+  const scriptPath = path.join(process.cwd(), 'src/services/crawl_agent.py');
+
+  const stdout = await new Promise<string>((resolve, reject) => {
+    const pyProcess = spawn(pythonPath, [scriptPath, url]);
+    let stdout = '';
+    let stderr = '';
+
+    pyProcess.stdout.on('data', (data) => {
+      stdout += data.toString();
+    });
+
+    pyProcess.stderr.on('data', (data) => {
+      stderr += data.toString();
+    });
+
+    pyProcess.on('close', (code) => {
+      if (stderr) {
+        console.log(`[Python stderr]\n${stderr}`);
+      }
+      if (code !== 0) {
+        reject(new Error(`Python process exited with code ${code}. Stderr: ${stderr || 'No stderr output'}`));
+      } else {
+        resolve(stdout);
+      }
+    });
+
+    pyProcess.on('error', (err) => {
+      reject(err);
+    });
+  });
+
+  // Locate output JSON payload (scan from bottom up to locate crawler result)
+  const lines = stdout.trim().split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i].trim();
+    if (line.startsWith('{') && line.endsWith('}')) {
+      try {
+        const candidate = JSON.parse(line);
+        if (candidate && typeof candidate.success !== 'undefined') {
+          return candidate;
+        }
+      } catch {
+        // Ignore non-JSON or partial log lines
+      }
+    }
+  }
+  throw new Error('No valid JSON output received from python crawler');
+}
+
+// Calls a standalone instance of the same crawl agent (see crawler/server.py)
+// running wherever Python/Playwright can actually execute - a separate
+// Railway/Render/Fly service, not this Node app. CRAWLER_SERVICE_TOKEN
+// authenticates the request so this endpoint can't be used by randoms on
+// the internet to make the crawler fetch arbitrary URLs at your expense.
+async function runRemoteCrawl(url: string): Promise<any> {
+  const baseUrl = process.env.CRAWLER_SERVICE_URL!.replace(/\/$/, '');
+  const response = await fetch(`${baseUrl}/crawl`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(process.env.CRAWLER_SERVICE_TOKEN
+        ? { Authorization: `Bearer ${process.env.CRAWLER_SERVICE_TOKEN}` }
+        : {}),
+    },
+    body: JSON.stringify({ url }),
+  });
+  const body = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new Error(body?.error || `Crawler service returned ${response.status}`);
+  }
+  return body;
+}
+
 async function traceSpan<T>(name: string, fn: (span: Span) => Promise<T>): Promise<T> {
   return tracer.startActiveSpan(name, async (span) => {
     try {
@@ -71,68 +151,18 @@ export async function runDnaScan(url: string, userId: string): Promise<DnaScanRe
     try {
       await query("UPDATE crawl_jobs SET status = 'processing', updated_at = NOW() WHERE id = $1", [jobId]);
 
-      const pythonPath = path.join(process.cwd(), '.venv/bin/python');
-      const scriptPath = path.join(process.cwd(), 'src/services/crawl_agent.py');
-
       // Per-domain concurrency cap (spec Fix #6) - queues rather than
       // rejects if this domain already has the max in-flight crawls, so
       // e.g. two users scanning the same site around the same time don't
       // hammer it with simultaneous requests. See domainRateLimiter.service.ts.
       const releaseCrawlSlot = await domainCrawlLimiter.acquire(domain);
-      let processResult: string;
+      let parsed: any;
       try {
-        processResult = await new Promise<string>((resolve, reject) => {
-          const pyProcess = spawn(pythonPath, [scriptPath, url]);
-          let stdout = '';
-          let stderr = '';
-
-          pyProcess.stdout.on('data', (data) => {
-            stdout += data.toString();
-          });
-
-          pyProcess.stderr.on('data', (data) => {
-            stderr += data.toString();
-          });
-
-          pyProcess.on('close', (code) => {
-            if (stderr) {
-              console.log(`[Python stderr]\n${stderr}`);
-            }
-            if (code !== 0) {
-              reject(new Error(`Python process exited with code ${code}. Stderr: ${stderr || 'No stderr output'}`));
-            } else {
-              resolve(stdout);
-            }
-          });
-
-          pyProcess.on('error', (err) => {
-            reject(err);
-          });
-        });
+        parsed = process.env.CRAWLER_SERVICE_URL
+          ? await runRemoteCrawl(url)
+          : await runLocalPythonCrawl(url);
       } finally {
         releaseCrawlSlot();
-      }
-
-      // Locate output JSON payload (scan from bottom up to locate crawler result)
-      const lines = processResult.trim().split('\n');
-      let parsed: any = null;
-      for (let i = lines.length - 1; i >= 0; i--) {
-        const line = lines[i].trim();
-        if (line.startsWith('{') && line.endsWith('}')) {
-          try {
-            const candidate = JSON.parse(line);
-            if (candidate && typeof candidate.success !== 'undefined') {
-              parsed = candidate;
-              break;
-            }
-          } catch {
-            // Ignore non-JSON or partial log lines
-          }
-        }
-      }
-
-      if (!parsed) {
-        throw new Error('No valid JSON output received from python crawler');
       }
 
       if (!parsed.success) {
