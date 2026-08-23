@@ -64,9 +64,6 @@ export async function initializeDatabase() {
   const schemaSql = fs.readFileSync(schemaPath, 'utf8');
   await query(schemaSql);
   console.log('[DB] Database schema initialized/verified.');
-  if (process.env.NODE_ENV !== 'test') {
-    await seedDefaultUsers();
-  }
 }
 
 /**

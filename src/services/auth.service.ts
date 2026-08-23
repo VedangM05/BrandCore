@@ -164,17 +164,10 @@ export async function authenticateUser(email: string, password: string): Promise
         email_verified: true
       };
     } else {
-      let userRecord = await query(
+      const userRecord = await query(
         'SELECT id, email, password_hash, role, email_verified FROM users WHERE LOWER(email) = LOWER($1)',
         [normalizedEmail]
       );
-      if (userRecord.rows.length === 0) {
-        await seedDefaultUsers();
-        userRecord = await query(
-          'SELECT id, email, password_hash, role, email_verified FROM users WHERE LOWER(email) = LOWER($1)',
-          [normalizedEmail]
-        );
-      }
       if (userRecord.rows.length === 0) {
         throw new Error('Invalid email or password');
       }
