@@ -5,11 +5,6 @@ import { AuthLayout, AuthLink } from '../components/auth/AuthLayout';
 import { GoogleAuthButton, isGoogleAuthConfigured } from '../components/auth/GoogleAuthButton';
 import { usePageMeta } from '../lib/pageMeta';
 
-const DEMO_ACCOUNTS = [
-  { email: 'vedang@brandcore.com', password: 'password123', label: 'vedang@brandcore.com' },
-  { email: 'admin@brandcore.com', password: 'password123', label: 'admin@brandcore.com' },
-];
-
 export const LoginPage: React.FC = () => {
   usePageMeta('Sign in — BrandCore', 'Sign in to your BrandCore workspace to scan brands and generate on-brand campaigns.');
   const { login, loginWithGoogleToken, isAuthenticated, isLoading } = useAuth();
@@ -48,23 +43,6 @@ export const LoginPage: React.FC = () => {
       navigate('/', { replace: true });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Google sign-in failed';
-      setError(message);
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleDemoSignIn = async (demoEmail: string, demoPassword: string) => {
-    setEmail(demoEmail);
-    setPassword(demoPassword);
-    setError(null);
-    setSubmitting(true);
-
-    try {
-      await login(demoEmail, demoPassword);
-      navigate('/', { replace: true });
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Sign in failed';
       setError(message);
     } finally {
       setSubmitting(false);
@@ -151,23 +129,6 @@ export const LoginPage: React.FC = () => {
         <button type="submit" disabled={submitting} className="btn-primary w-full py-3" data-testid="login-submit">
           {submitting ? 'Signing in…' : 'Sign in'}
         </button>
-
-        <div className="pt-3 border-t border-brand-border text-center">
-          <p className="text-xs text-brand-muted mb-2.5">Demo accounts &middot; password: password123</p>
-          <div className="flex flex-wrap justify-center gap-2">
-            {DEMO_ACCOUNTS.map((account) => (
-              <button
-                key={account.email}
-                type="button"
-                onClick={() => handleDemoSignIn(account.email, account.password)}
-                disabled={submitting}
-                className="px-2.5 py-1 rounded bg-brand-sunken border border-brand-border text-[11px] font-medium text-brand-muted hover:text-brand-text hover:border-brand-border-strong transition-colors disabled:opacity-50"
-              >
-                {account.label}
-              </button>
-            ))}
-          </div>
-        </div>
       </form>
     </AuthLayout>
   );
