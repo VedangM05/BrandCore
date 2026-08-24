@@ -54,6 +54,16 @@ class ManagedQueue extends EventEmitter {
     backoff: { type: 'exponential', delay: 1000 },
   };
 
+  // Fallback-mode results, keyed by job id - needed because runFallback now
+  // runs (and emits 'completed'/'failed') synchronously inside add(), so a
+  // caller doing `await add(); await waitForCompletion(id)` registers its
+  // listener after the event already fired. waitForCompletion checks here
+  // first for exactly that race. Entries are deleted on read; only leaks if
+  // a job is added but waitForCompletion is never called for it.
+  // ponytail: unbounded across a long-running fallback-mode process if that
+  // happens a lot - add TTL eviction if it ever shows up in memory profiles.
+  private fallbackResults = new Map<string, { status: 'completed' | 'failed'; error?: Error }>();
+
   private connection: IORedis | null;
   private queue: Queue | null = null;
   private worker: Worker | null = null;
@@ -190,7 +200,19 @@ class ManagedQueue extends EventEmitter {
         };
         span.setAttribute('messaging.job_id', jobData.id);
         span.setStatus({ code: SpanStatusCode.OK });
-        void this.runFallback(jobData);
+        // Actually synchronous (awaited), matching the comment above - this
+        // used to be `void this.runFallback(jobData)` (fire-and-forget),
+        // which only ever finished by accident on a long-running process
+        // that happened to keep its event loop alive after the response was
+        // sent. On Vercel (and anywhere else the process freezes/exits
+        // right after responding) that promise was silently dropped mid-
+        // flight - confirmed as the reason Knowledge Base indexing never
+        // completed there. Callers that truly can't afford to wait (the
+        // scan endpoint calls this for indexing) already treat enqueueing
+        // as best-effort/non-fatal in their own try/catch; they just also
+        // now wait for it, same tradeoff the "no Redis" fallback mode's own
+        // docstring already promised.
+        await this.runFallback(jobData);
         return jobData;
       } finally {
         span.end();
@@ -207,8 +229,10 @@ class ManagedQueue extends EventEmitter {
     }
     try {
       await handler(job.payload);
+      this.fallbackResults.set(job.id, { status: 'completed' });
       this.emit('completed', job);
     } catch (err: any) {
+      this.fallbackResults.set(job.id, { status: 'failed', error: err });
       this.emit('failed', job, err);
     }
   }
@@ -224,6 +248,11 @@ class ManagedQueue extends EventEmitter {
     jobId: string,
     timeoutMs: number = 15000
   ): Promise<{ status: 'completed' | 'failed'; error?: Error }> {
+    const already = this.fallbackResults.get(jobId);
+    if (already) {
+      this.fallbackResults.delete(jobId);
+      return already;
+    }
     return new Promise((resolve, reject) => {
       const cleanup = () => {
         clearTimeout(timer);
@@ -258,6 +287,7 @@ class ManagedQueue extends EventEmitter {
   /** Clears state for tests. Safe in both Redis and fallback modes. */
   public async clear(): Promise<void> {
     this.eventHookCount = { completed: 0, failed: 0, stalled: 0 };
+    this.fallbackResults.clear();
     if (this.queue) {
       await this.queue.obliterate({ force: true }).catch(() => {});
     }
