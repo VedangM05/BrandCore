@@ -45,6 +45,23 @@ class QdrantService {
   private inMemoryPoints: Map<string, QdrantDocument> = new Map();
   private collectionReadyPromise: Promise<boolean> | null = null;
 
+  /**
+   * Every request goes through here so QDRANT_API_KEY (required by managed
+   * clusters like Qdrant Cloud - a local/self-hosted Qdrant with no auth
+   * configured just ignores the header) is only wired in one place instead
+   * of copy-pasted into every call site below.
+   */
+  private qdrantFetch(path: string, init: RequestInit = {}): Promise<Response> {
+    const apiKey = process.env.QDRANT_API_KEY;
+    return fetch(`${this.qdrantUrl}${path}`, {
+      ...init,
+      headers: {
+        ...(init.headers as Record<string, string> | undefined),
+        ...(apiKey ? { 'api-key': apiKey } : {}),
+      },
+    });
+  }
+
   /** Test-only: resets in-memory fallback state between test cases. */
   public resetInMemoryFallback(): void {
     this.inMemoryPoints.clear();
@@ -67,7 +84,7 @@ class QdrantService {
   private async initializeCollection(): Promise<boolean> {
     return tracer.startActiveSpan('qdrant_init_collection', async (span) => {
       try {
-        const res = await fetch(`${this.qdrantUrl}/collections/${this.collectionName}`);
+        const res = await this.qdrantFetch(`/collections/${this.collectionName}`);
         if (res.ok) {
           span.setAttribute('qdrant.collection_exists', true);
           span.setStatus({ code: SpanStatusCode.OK });
@@ -75,7 +92,7 @@ class QdrantService {
           return true;
         }
 
-        const createRes = await fetch(`${this.qdrantUrl}/collections/${this.collectionName}`, {
+        const createRes = await this.qdrantFetch(`/collections/${this.collectionName}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -87,12 +104,12 @@ class QdrantService {
         });
 
         if (createRes.ok) {
-          await fetch(`${this.qdrantUrl}/collections/${this.collectionName}/index`, {
+          await this.qdrantFetch(`/collections/${this.collectionName}/index`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ field_name: 'project_id', field_schema: 'keyword' }),
           });
-          await fetch(`${this.qdrantUrl}/collections/${this.collectionName}/index`, {
+          await this.qdrantFetch(`/collections/${this.collectionName}/index`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ field_name: 'type', field_schema: 'keyword' }),
@@ -139,7 +156,7 @@ class QdrantService {
         // not necessarily queryable yet); without this, a search
         // immediately after an upsert (e.g. this app's own indexing job
         // followed shortly by a chat question) can miss it entirely.
-        const res = await fetch(`${this.qdrantUrl}/collections/${this.collectionName}/points?wait=true`, {
+        const res = await this.qdrantFetch(`/collections/${this.collectionName}/points?wait=true`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -202,7 +219,7 @@ class QdrantService {
       const queryVector = await embedText(queryText);
       if (queryVector) {
         try {
-          const res = await fetch(`${this.qdrantUrl}/collections/${this.collectionName}/points/search`, {
+          const res = await this.qdrantFetch(`/collections/${this.collectionName}/points/search`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -277,7 +294,7 @@ class QdrantService {
     return tracer.startActiveSpan('qdrant_has_indexed_content', async (span) => {
       span.setAttribute('qdrant.project_id', projectId);
       try {
-        const res = await fetch(`${this.qdrantUrl}/collections/${this.collectionName}/points/scroll`, {
+        const res = await this.qdrantFetch(`/collections/${this.collectionName}/points/scroll`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -310,7 +327,7 @@ class QdrantService {
         if (doc.projectId === projectId) this.inMemoryPoints.delete(id);
       }
       try {
-        await fetch(`${this.qdrantUrl}/collections/${this.collectionName}/points/delete?wait=true`, {
+        await this.qdrantFetch(`/collections/${this.collectionName}/points/delete?wait=true`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ filter: { must: [{ key: 'project_id', match: { value: projectId } }] } }),
