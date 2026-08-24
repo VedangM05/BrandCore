@@ -36,45 +36,41 @@ function resolveGenerationDimensions(
   return GENERATION_DIMENSIONS[(aspect as GenerationAspect) || fallback] || GENERATION_DIMENSIONS[fallback];
 }
 
-function buildBrandVisualPrefix(brandDna: any): string {
+// One compact clause, not a multi-sentence paragraph - and callers put the
+// actual requested scene BEFORE this, not after. Confirmed live (both
+// against this app and with raw curl calls straight to Pollinations,
+// bypassing this app entirely) that FLUX's free/anonymous endpoint loses
+// prompt coherence on a long, multi-clause, multi-instruction prompt: the
+// old version of this function alone ran 4-5 full sentences (name/colors,
+// tone, audience, mission/purpose), stacked in front of the scene, the
+// style hint, AND a 3-sentence no-text paragraph - the combined prompt
+// produced a completely unrelated image (a random person's portrait) for a
+// concrete, detailed scene request ("a living room decorated for Diwali
+// with string lights and marigold garlands..."), while the exact same
+// scene text sent alone, with no brand/style padding at all, rendered
+// accurately on the first try. Shortening every piece and front-loading the
+// scene fixed it in the same side-by-side test. Kept purely as flavor
+// (mood/palette/purpose in one clause) rather than the multi-sentence
+// "authentically connected to what this business does" directive this used
+// to carry - that specific wording was strong enough to override even a
+// concrete, detailed scene description with generic brand-category imagery
+// (a real estate brand's mission text alone was enough to turn a
+// "festival poster" request and a "Diwali living room" request into the
+// same undecorated real-estate listing photo).
+function buildBrandVisualContext(brandDna: any): string {
   const brandName = brandDna.title || brandDna.domain || '';
   const colors: string[] = brandDna.colors || [];
-  const colorPhrase = colors.length > 0 ? `a color palette echoing ${colors.slice(0, 3).join(', ')}` : 'a neutral, premium color palette';
-  let prefix = `Professional commercial photography for the brand "${brandName}", ${colorPhrase}.`;
-  // Previously only title/colors made it into the visual prompt despite
-  // tone/mission/audience already being scanned and sitting unused right
-  // here - a "playful, irreverent" brand and a "clinical, precise" one got
-  // the exact same generic photography direction. Kept short (one clause
-  // each) since this is steering visual mood, not writing more copy.
-  if (brandDna.tone) {
-    prefix += ` The visual mood should feel ${brandDna.tone}.`;
-  }
-  if (brandDna.audience) {
-    prefix += ` Shot with this brand's actual audience in mind: ${brandDna.audience}.`;
-  }
-  // mission/value_proposition ground WHAT the scene should actually depict,
-  // not just its mood - without this, the scene/subject came only from the
-  // user's own prompt + the art director's free interpretation, so it could
-  // drift into generic imagery unrelated to what the business actually does
-  // (real example: a "festival" scene for a project-management brand
-  // rendered an unrelated person-in-industrial-gear scene, styled with the
-  // right colors but depicting nothing about the actual product).
-  if (brandDna.mission || brandDna.value_proposition) {
-    prefix += ` This business's actual purpose: ${brandDna.mission || brandDna.value_proposition}. The scene should feel authentically connected to what this business actually does, not generic stock imagery.`;
-  }
-  return prefix;
+  const parts = [brandName ? `for ${brandName}` : null, colors.length > 0 ? `colors ${colors.slice(0, 2).join(', ')}` : null, brandDna.tone || null];
+  return parts.filter(Boolean).join(', ');
 }
 
-// Image models render text unreliably (garbled signage, mangled letters), so every
-// generated background explicitly excludes it - any real copy is composited
-// server-side afterward by composite.service.ts instead. Diffusion models
-// tend to follow a positive instruction ("make it blank") more reliably
-// than a pure negative one ("don't add text") - confirmed live: a scene
-// asking for a sign/board still got garbled stenciled text on it despite
-// the negative instruction alone. Both framings are included now, not just
-// the negative one.
-const NO_TEXT_DIRECTIVE =
-  'Do not render any text, words, letters, numbers, signage, labels, or logos anywhere in the image - no readable characters of any kind. Any sign, board, poster, screen, or paper visible in the scene must be completely blank and empty, with no writing or markings on it. Pure photography only.';
+// Image models render text unreliably (garbled signage, mangled letters), so
+// every generated background explicitly excludes it - any real copy is
+// composited server-side afterward by composite.service.ts instead.
+// Shortened from a 3-sentence paragraph to one clause as part of the same
+// prompt-length fix documented on buildBrandVisualContext above - it stays
+// effective at the end of a short, scene-first prompt.
+const NO_TEXT_DIRECTIVE = 'no text, letters, signage, or logos in the image';
 
 // Bounded per the spec doc's Fix #2: a fixed number of attempts up front,
 // falling back to the best-scoring one, rather than an open-ended retry loop.
@@ -221,7 +217,10 @@ export async function generatePhotoshootImage(
     try {
       const { brandDna, validDnaId } = await resolveBrandDna(brandDnaId, userId);
       const styleHint = STYLE_PROMPT_HINTS[style] || STYLE_PROMPT_HINTS.Studio;
-      const fullPrompt = `${buildBrandVisualPrefix(brandDna)} Scene: ${scenePrompt}. Style: ${styleHint}. ${NO_TEXT_DIRECTIVE}`;
+      // Scene first (primary subject, most weight), brand context last as
+      // flavor only - see buildBrandVisualContext's docstring for why.
+      const brandContext = buildBrandVisualContext(brandDna);
+      const fullPrompt = `${scenePrompt}. ${styleHint}.${brandContext ? ` ${brandContext}.` : ''} ${NO_TEXT_DIRECTIVE}.`;
       // Default stays the original 1024x1024 (not the 1080 generation-preset
       // grid) when no aspect is given, so existing callers see no behavior change.
       const { width, height } = aspect ? resolveGenerationDimensions(aspect, 'square') : { width: 1024, height: 1024 };
@@ -304,8 +303,10 @@ export async function generateCampaignPost(
       span.setAttribute('cache.hit', cacheHit);
       if (cacheHit) span.setAttribute('cache.type', cacheType || 'unknown');
 
-      const brandPrefix = buildBrandVisualPrefix(brandDna);
-      const imagePrompt = `${brandPrefix} ${art.imagePrompt} ${NO_TEXT_DIRECTIVE} The headline text will be composited on afterward - the generated scene itself must stay completely text-free.`;
+      // Scene first (primary subject, most weight), brand context last as
+      // flavor only - see buildBrandVisualContext's docstring for why.
+      const brandContext = buildBrandVisualContext(brandDna);
+      const imagePrompt = `${art.imagePrompt}.${brandContext ? ` ${brandContext}.` : ''} ${NO_TEXT_DIRECTIVE}, the headline will be composited on afterward.`;
 
       const { generated, qa } = await generateBrandQaApprovedImage(imagePrompt, width, height, brandDna, undefined, prompt);
       const rawBackground = await normalizeImage(generated.buffer, width, height);
@@ -422,7 +423,9 @@ export async function generateCarousel(
       const clampedCount = Math.max(2, Math.min(6, slideCount ?? 4));
       const { brandDna, validDnaId } = await resolveBrandDna(brandDnaId, userId);
       const carouselId = crypto.randomUUID();
-      const brandPrefix = buildBrandVisualPrefix(brandDna);
+      // Scene first (primary subject, most weight), brand context last as
+      // flavor only - see buildBrandVisualContext's docstring for why.
+      const brandContext = buildBrandVisualContext(brandDna);
       const { width, height } = resolveGenerationDimensions(aspect, 'portrait');
 
       span.setAttribute('carousel.slide_count', clampedCount);
@@ -444,7 +447,7 @@ export async function generateCarousel(
           '/api/photoshoot/carousel'
         );
 
-        const imagePrompt = `${brandPrefix} ${art.imagePrompt} ${NO_TEXT_DIRECTIVE} The headline text will be composited on afterward - the generated scene itself must stay completely text-free.`;
+        const imagePrompt = `${art.imagePrompt}.${brandContext ? ` ${brandContext}.` : ''} ${NO_TEXT_DIRECTIVE}, the headline will be composited on afterward.`;
         const { generated, qa } = await generateBrandQaApprovedImage(imagePrompt, width, height, brandDna, i * 7919, slidePrompt);
         const rawBackground = await normalizeImage(generated.buffer, width, height);
         const eyebrow = `${i + 1} / ${clampedCount}`;
