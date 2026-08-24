@@ -28,6 +28,15 @@ interface GenerateImageResponse {
   asset: GeneratedAsset;
 }
 
+// Real per-job status (see pollGenerationJob's onStatusChange) instead of a
+// fixed time estimate - actual duration varies with real image-gen + Brand
+// QA API latency, so a static "~10-30s" label was actively misleading once
+// generation moved off the request/response cycle and onto a polled job.
+function genStatusLabel(status: 'pending' | 'processing' | null): string {
+  if (status === 'pending') return 'Queued — waiting for the next worker slot…';
+  return 'Generating with FLUX + running brand QA — usually under a minute…';
+}
+
 export const PhotoshootView: React.FC = () => {
   const { activeProject } = useProject();
 
@@ -36,6 +45,13 @@ export const PhotoshootView: React.FC = () => {
   const [resultDims, setResultDims] = useState(ASPECT_OPTIONS[0]);
   const [scenePrompt, setScenePrompt] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);
+  // Reflects the job's real backend status (see pollGenerationJob's
+  // onStatusChange) instead of a static "this can take N seconds" label -
+  // generation is now an async job (queued -> processing) that can
+  // genuinely take anywhere from ~10s to a couple minutes depending on
+  // real image-gen + Brand QA API latency, so a fixed estimate was
+  // actively misleading.
+  const [genStatus, setGenStatus] = useState<'pending' | 'processing' | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [asset, setAsset] = useState<GeneratedAsset | null>(null);
@@ -72,6 +88,7 @@ export const PhotoshootView: React.FC = () => {
     if (!scenePrompt.trim() || !activeProject) return;
 
     setIsGenerating(true);
+    setGenStatus('pending');
     setError(null);
     setAsset(null);
     setImageUrl(null);
@@ -93,7 +110,7 @@ export const PhotoshootView: React.FC = () => {
           aspect,
         }),
       });
-      const data = await pollGenerationJob<GenerateImageResponse>(jobId);
+      const data = await pollGenerationJob<GenerateImageResponse>(jobId, { onStatusChange: setGenStatus });
 
       setAsset(data.asset);
       setResultDims(requestedAspectOption);
@@ -102,6 +119,7 @@ export const PhotoshootView: React.FC = () => {
       setError(err instanceof Error ? err.message : 'Image generation failed');
     } finally {
       setIsGenerating(false);
+      setGenStatus(null);
     }
   };
 
@@ -224,7 +242,7 @@ export const PhotoshootView: React.FC = () => {
 
           {isGenerating && (
             <div className="panel p-10 flex items-center justify-center">
-              <Spinner label="Generating with FLUX — this can take 10–30 seconds…" />
+              <Spinner label={genStatusLabel(genStatus)} />
             </div>
           )}
 

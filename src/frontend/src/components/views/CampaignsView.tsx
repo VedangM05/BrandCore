@@ -75,6 +75,10 @@ export const CampaignsView: React.FC = () => {
   const [resultAspect, setResultAspect] = useState<(typeof ASPECT_OPTIONS)[number]['id']>('square');
   const resultDims = ASPECT_OPTIONS.find((o) => o.id === resultAspect) || ASPECT_OPTIONS[0];
   const [isGenerating, setIsGenerating] = useState(false);
+  // Real per-job status for 'post'/'carousel' mode (see pollGenerationJob's
+  // onStatusChange) - 'text' mode stays synchronous (fast, LLM-only, no
+  // image gen) so this is unused/null there.
+  const [genStatus, setGenStatus] = useState<'pending' | 'processing' | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [generateError, setGenerateError] = useState<string | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
@@ -175,21 +179,23 @@ export const CampaignsView: React.FC = () => {
           channel,
         });
       } else if (mode === 'post') {
+        setGenStatus('pending');
         const { jobId } = await apiRequestJson<{ jobId: string }>('/api/photoshoot/post', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ brandDnaId, prompt, channel, aspect: requestedAspect }),
         });
-        const data = await pollGenerationJob<PostGenerateResponse>(jobId);
+        const data = await pollGenerationJob<PostGenerateResponse>(jobId, { onStatusChange: setGenStatus });
         setPostResult(data);
         setResultAspect(requestedAspect);
       } else {
+        setGenStatus('pending');
         const { jobId } = await apiRequestJson<{ jobId: string }>('/api/photoshoot/carousel', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ brandDnaId, prompt, slideCount: 4, aspect: requestedAspect }),
         });
-        const data = await pollGenerationJob<CarouselGenerateResponse>(jobId);
+        const data = await pollGenerationJob<CarouselGenerateResponse>(jobId, { onStatusChange: setGenStatus });
         setCarouselSlides(data.slides);
         setResultAspect(requestedAspect);
       }
@@ -197,6 +203,7 @@ export const CampaignsView: React.FC = () => {
       setGenerateError(err instanceof Error ? err.message : 'Failed to generate');
     } finally {
       setIsGenerating(false);
+      setGenStatus(null);
     }
   };
 
@@ -237,8 +244,18 @@ export const CampaignsView: React.FC = () => {
     }
   };
 
+  // Real per-job status (see pollGenerationJob's onStatusChange) instead of
+  // a fixed time estimate for 'post'/'carousel' - actual duration varies
+  // with real image-gen + Brand QA API latency. 'text' mode is still
+  // synchronous (fast, LLM-only) so it keeps a plain label.
   const generatingLabel =
-    mode === 'carousel' ? 'Generating carousel — this can take a couple of minutes…' : mode === 'post' ? 'Generating image and copy…' : 'Generating…';
+    mode === 'text'
+      ? 'Generating…'
+      : genStatus === 'pending'
+      ? 'Queued — waiting for the next worker slot…'
+      : mode === 'carousel'
+      ? 'Generating carousel with FLUX + brand QA, slide by slide — usually a couple of minutes…'
+      : 'Generating image and copy with FLUX + brand QA — usually under a minute…';
 
   const activeSlide = carouselSlides?.[activeSlideIndex] || null;
 

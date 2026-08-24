@@ -96,7 +96,14 @@ interface JobStatusResponse<T> {
  */
 export async function pollGenerationJob<T>(
   jobId: string,
-  options: { intervalMs?: number; timeoutMs?: number } = {}
+  options: {
+    intervalMs?: number;
+    timeoutMs?: number;
+    // Fired on every poll with the job's current status, so callers can
+    // show real progress ("queued" vs "generating") instead of a static
+    // spinner for however long generation takes.
+    onStatusChange?: (status: 'pending' | 'processing') => void;
+  } = {}
 ): Promise<T> {
   const intervalMs = options.intervalMs ?? 3000;
   const timeoutMs = options.timeoutMs ?? 10 * 60 * 1000; // 10min - generous ceiling for a slow queue + slow generation, not the expected case
@@ -106,6 +113,7 @@ export async function pollGenerationJob<T>(
     const status = await apiRequestJson<JobStatusResponse<T>>(`/api/jobs/${jobId}`);
     if (status.status === 'completed') return status.result as T;
     if (status.status === 'failed') throw new Error(status.error || 'Generation failed');
+    options.onStatusChange?.(status.status);
     if (Date.now() > deadline) throw new Error('Generation is taking longer than expected - try again in a moment');
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
   }

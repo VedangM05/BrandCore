@@ -276,6 +276,16 @@ const GEMINI_VISION_MODELS = ['gemini-flash-latest', 'gemini-flash-lite-latest']
  * for image vision QA (see above for why this one call site didn't move to
  * Groq with everything else). Same retry-across-models-then-null contract.
  */
+// Unlike image.service.ts's generateImage (which has always had a 60s
+// AbortController timeout), this call had none at all - confirmed live as
+// the actual cause of the worst image-generation latency spikes (250-300s+
+// observed in testing): with no cap, a slow/backed-up Gemini free tier just
+// hangs the whole request, and this loop can hang like that twice (once per
+// fallback model below) before giving up. 25s per model, so a full QA step
+// still degrades to the no-API-key "approved with caveat" fallback in well
+// under a minute even in the worst case, instead of potentially minutes.
+const GEMINI_VISION_TIMEOUT_MS = 25000;
+
 async function callGeminiVisionJSON<T>(
   promptText: string,
   inlineImage: { mimeType: string; data: string },
@@ -288,6 +298,8 @@ async function callGeminiVisionJSON<T>(
   const parts = [{ text: promptText }, { inline_data: { mime_type: inlineImage.mimeType, data: inlineImage.data } }];
 
   for (const model of GEMINI_VISION_MODELS) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), GEMINI_VISION_TIMEOUT_MS);
     try {
       const response = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
@@ -298,8 +310,10 @@ async function callGeminiVisionJSON<T>(
             contents: [{ parts }],
             generationConfig: { temperature: 0.2, responseMimeType: 'application/json' },
           }),
+          signal: controller.signal,
         }
       );
+      clearTimeout(timeout);
       if (!response.ok) continue;
 
       const data = await response.json();
@@ -314,7 +328,9 @@ async function callGeminiVisionJSON<T>(
         return result;
       }
     } catch (err: any) {
-      console.warn(`[Gemini API] ${logLabel} - model ${model} attempt note:`, err.message);
+      clearTimeout(timeout);
+      const message = err.name === 'AbortError' ? `timed out after ${GEMINI_VISION_TIMEOUT_MS}ms` : err.message;
+      console.warn(`[Gemini API] ${logLabel} - model ${model} attempt note:`, message);
     }
   }
   return null;

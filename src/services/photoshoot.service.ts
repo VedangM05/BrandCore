@@ -78,7 +78,13 @@ const NO_TEXT_DIRECTIVE =
 
 // Bounded per the spec doc's Fix #2: a fixed number of attempts up front,
 // falling back to the best-scoring one, rather than an open-ended retry loop.
-const MAX_IMAGE_ATTEMPTS = 2;
+// Was 2 - halved to 1 to cut worst-case generation time roughly in half,
+// now that the QA call itself is properly bounded too (see
+// GEMINI_VISION_TIMEOUT_MS in creative.service.ts). Trade-off: a QA-flagged
+// image is no longer retried once, it just ships as the single attempt -
+// raise back to 2 if generation speed stops being the priority and
+// occasional QA-flagged images become the bigger complaint instead.
+const MAX_IMAGE_ATTEMPTS = 1;
 
 interface ImageAttempt {
   generated: GeneratedImage;
