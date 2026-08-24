@@ -76,6 +76,41 @@ export async function apiRequestJson<T>(path: string, options: RequestInit = {})
   return data as T;
 }
 
+interface JobStatusResponse<T> {
+  jobId: string;
+  status: 'pending' | 'processing' | 'completed' | 'failed';
+  result: T | null;
+  error: string | null;
+}
+
+/**
+ * The three photoshoot generation endpoints (image/post/carousel) enqueue a
+ * background job and return its id instead of the finished result - real
+ * generation + Brand QA can take 60-300+s, well past what Vercel's
+ * serverless functions can hold a request open for (confirmed live: a real
+ * 504 Gateway Timeout on a campaign image post). This polls
+ * GET /api/jobs/:id until the worker (src/worker.ts, running as a separate
+ * long-lived process with no such ceiling) finishes it, resolving with the
+ * same result shape the endpoint used to return synchronously - callers
+ * that already handled that shape don't need to change.
+ */
+export async function pollGenerationJob<T>(
+  jobId: string,
+  options: { intervalMs?: number; timeoutMs?: number } = {}
+): Promise<T> {
+  const intervalMs = options.intervalMs ?? 3000;
+  const timeoutMs = options.timeoutMs ?? 10 * 60 * 1000; // 10min - generous ceiling for a slow queue + slow generation, not the expected case
+  const deadline = Date.now() + timeoutMs;
+
+  for (;;) {
+    const status = await apiRequestJson<JobStatusResponse<T>>(`/api/jobs/${jobId}`);
+    if (status.status === 'completed') return status.result as T;
+    if (status.status === 'failed') throw new Error(status.error || 'Generation failed');
+    if (Date.now() > deadline) throw new Error('Generation is taking longer than expected - try again in a moment');
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+}
+
 /**
  * Loads a protected asset's bytes and returns an object URL for inline
  * preview (<img src>). Plain <img> tags can't carry an Authorization header,

@@ -1,5 +1,15 @@
 import { Request, Response, NextFunction } from 'express';
-import { generatePhotoshootImage, generateCampaignPost, generateCarousel } from '../services/photoshoot.service';
+import { createGenerationJob } from '../services/generationJob.service';
+
+// These three routes used to run generatePhotoshootImage/generateCampaignPost/
+// generateCarousel synchronously and return the finished result - real image
+// generation plus Gemini vision Brand QA can take 60-300+s end to end,
+// confirmed live as a 504 Gateway Timeout on Vercel (whose serverless
+// functions have a hard duration ceiling this app has no control over). Each
+// handler now just enqueues a generation_jobs row and returns its id
+// immediately; src/worker.ts (a separate long-running process, not subject
+// to that ceiling) does the actual work and the frontend polls
+// GET /api/jobs/:id for the result - see generationJob.service.ts.
 
 export async function handleGenerateImage(req: Request, res: Response, next: NextFunction) {
   const { brandDnaId, scenePrompt, style, aspect } = req.body;
@@ -12,17 +22,14 @@ export async function handleGenerateImage(req: Request, res: Response, next: Nex
   }
 
   try {
-    const result = await generatePhotoshootImage(brandDnaId, scenePrompt, style || 'Studio', aspect, req.user.userId);
-    return res.status(200).json({
-      success: true,
-      asset: result.asset,
-      prompt: result.prompt,
-      brandDnaId: result.brandDnaId,
+    const job = await createGenerationJob(req.user.userId, 'photoshoot_image', {
+      brandDnaId,
+      scenePrompt,
+      style: style || 'Studio',
+      aspect,
     });
+    return res.status(202).json({ success: true, jobId: job.id, status: job.status });
   } catch (error: any) {
-    if (error.message?.includes('timed out') || error.message?.includes('Image provider')) {
-      return res.status(502).json({ error: `Image generation failed: ${error.message}` });
-    }
     next(error);
   }
 }
@@ -38,12 +45,14 @@ export async function handleGeneratePost(req: Request, res: Response, next: Next
   }
 
   try {
-    const result = await generateCampaignPost(brandDnaId, prompt, channel, aspect, req.user.userId);
-    return res.status(200).json({ success: true, ...result });
+    const job = await createGenerationJob(req.user.userId, 'photoshoot_post', {
+      brandDnaId,
+      prompt,
+      channel,
+      aspect,
+    });
+    return res.status(202).json({ success: true, jobId: job.id, status: job.status });
   } catch (error: any) {
-    if (error.message?.includes('timed out') || error.message?.includes('Image provider')) {
-      return res.status(502).json({ error: `Image generation failed: ${error.message}` });
-    }
     next(error);
   }
 }
@@ -59,18 +68,14 @@ export async function handleGenerateCarousel(req: Request, res: Response, next: 
   }
 
   try {
-    const result = await generateCarousel(
+    const job = await createGenerationJob(req.user.userId, 'photoshoot_carousel', {
       brandDnaId,
       prompt,
-      slideCount ? parseInt(slideCount, 10) : undefined,
+      slideCount: slideCount ? parseInt(slideCount, 10) : undefined,
       aspect,
-      req.user.userId
-    );
-    return res.status(200).json({ success: true, ...result });
+    });
+    return res.status(202).json({ success: true, jobId: job.id, status: job.status });
   } catch (error: any) {
-    if (error.message?.includes('timed out') || error.message?.includes('Image provider')) {
-      return res.status(502).json({ error: `Image generation failed: ${error.message}` });
-    }
     next(error);
   }
 }

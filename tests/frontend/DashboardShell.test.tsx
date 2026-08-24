@@ -186,10 +186,29 @@ describe('DashboardShell Integration & Component Tests', () => {
 
     const originalFetch = (global as any).fetch;
     const mockFetch = jest.fn().mockImplementation((url: string) => {
+      // /api/photoshoot/image now enqueues a background job (real
+      // generation + Brand QA can take 60-300+s, past what Vercel
+      // serverless can hold a request open for) instead of returning the
+      // result synchronously - PhotoshootView.tsx polls GET /api/jobs/:id
+      // for the result, mocked as already-completed here since this test
+      // isn't exercising the polling wait itself.
       if (typeof url === 'string' && url.startsWith('/api/photoshoot/image')) {
         return Promise.resolve({
           ok: true,
-          json: () => Promise.resolve({ success: true, asset: { id: 'asset-1', name: 'Leather stand scene' } }),
+          json: () => Promise.resolve({ success: true, jobId: 'job-1', status: 'pending' }),
+        });
+      }
+      if (typeof url === 'string' && url.startsWith('/api/jobs/job-1')) {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              success: true,
+              jobId: 'job-1',
+              status: 'completed',
+              result: { asset: { id: 'asset-1', name: 'Leather stand scene' } },
+              error: null,
+            }),
         });
       }
       if (typeof url === 'string' && url.includes('/download')) {

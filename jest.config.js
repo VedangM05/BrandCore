@@ -16,6 +16,7 @@ module.exports = {
       collectCoverageFrom: [
         'src/**/*.ts',
         '!src/server.ts',
+        '!src/worker.ts',
         '!src/instrumentation.ts',
         '!src/frontend/**'
       ],

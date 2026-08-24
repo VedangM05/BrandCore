@@ -4,7 +4,7 @@ import { useGSAP } from '@gsap/react';
 import { Spinner } from '../ui/Spinner';
 import { GlobeIcon, CheckIcon } from '../icons';
 import { useProject } from '../../context/ProjectContext';
-import { apiRequestJson, saveAssetEdit, fetchCampaignIdeas, CampaignIdea } from '../../api/client';
+import { apiRequestJson, pollGenerationJob, saveAssetEdit, fetchCampaignIdeas, CampaignIdea } from '../../api/client';
 import { prefersReducedMotion } from '../../lib/motion';
 import { AssetEditor, EditorState, buildDefaultTextLayers } from '../editor/AssetEditor';
 
@@ -175,19 +175,21 @@ export const CampaignsView: React.FC = () => {
           channel,
         });
       } else if (mode === 'post') {
-        const data = await apiRequestJson<PostGenerateResponse>('/api/photoshoot/post', {
+        const { jobId } = await apiRequestJson<{ jobId: string }>('/api/photoshoot/post', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ brandDnaId, prompt, channel, aspect: requestedAspect }),
         });
+        const data = await pollGenerationJob<PostGenerateResponse>(jobId);
         setPostResult(data);
         setResultAspect(requestedAspect);
       } else {
-        const data = await apiRequestJson<CarouselGenerateResponse>('/api/photoshoot/carousel', {
+        const { jobId } = await apiRequestJson<{ jobId: string }>('/api/photoshoot/carousel', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ brandDnaId, prompt, slideCount: 4, aspect: requestedAspect }),
         });
+        const data = await pollGenerationJob<CarouselGenerateResponse>(jobId);
         setCarouselSlides(data.slides);
         setResultAspect(requestedAspect);
       }

@@ -7,6 +7,7 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "dev": "tsx src/server.ts",
+    "worker": "tsx src/worker.ts",
     "dev:client": "vite",
     "dev:all": "npm run dev & npm run dev:client",
     "build:client": "vite build",

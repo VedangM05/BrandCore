@@ -4,7 +4,7 @@ import { useGSAP } from '@gsap/react';
 import { Spinner } from '../ui/Spinner';
 import { GlobeIcon, CheckIcon } from '../icons';
 import { useProject } from '../../context/ProjectContext';
-import { apiRequestJson, getAssetBlobUrl, saveAssetEdit } from '../../api/client';
+import { apiRequestJson, pollGenerationJob, getAssetBlobUrl, saveAssetEdit } from '../../api/client';
 import { prefersReducedMotion } from '../../lib/motion';
 import { AssetEditor, EditableTextLayer, EditorState } from '../editor/AssetEditor';
 
@@ -80,7 +80,7 @@ export const PhotoshootView: React.FC = () => {
     const requestedAspectOption = ASPECT_OPTIONS.find((o) => o.id === aspect) || ASPECT_OPTIONS[0];
 
     try {
-      const data = await apiRequestJson<GenerateImageResponse>('/api/photoshoot/image', {
+      const { jobId } = await apiRequestJson<{ jobId: string }>('/api/photoshoot/image', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -93,6 +93,7 @@ export const PhotoshootView: React.FC = () => {
           aspect,
         }),
       });
+      const data = await pollGenerationJob<GenerateImageResponse>(jobId);
 
       setAsset(data.asset);
       setResultDims(requestedAspectOption);

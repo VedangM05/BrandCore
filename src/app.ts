@@ -20,6 +20,7 @@ import { handleRunCoordinator } from './controllers/coordinator.controller';
 import { handleListProjects, handleDeleteProject } from './controllers/project.controller';
 import { handleCreativeGenerate, handleCreativeIdeas } from './controllers/creative.controller';
 import { handleGenerateImage, handleGeneratePost, handleGenerateCarousel } from './controllers/photoshoot.controller';
+import { handleGetJob } from './controllers/jobs.controller';
 import {
   handleCacheCheck,
   handleCacheStore,
@@ -110,6 +111,10 @@ app.get('/api/creative/ideas', requireAuth, enforceQuotaMiddleware, handleCreati
 app.post('/api/photoshoot/image', requireAuth, enforceQuotaMiddleware, handleGenerateImage);
 app.post('/api/photoshoot/post', requireAuth, enforceQuotaMiddleware, handleGeneratePost);
 app.post('/api/photoshoot/carousel', requireAuth, enforceQuotaMiddleware, handleGenerateCarousel);
+
+// Polling endpoint for the async jobs the three routes above now enqueue
+// instead of running synchronously - see generationJob.service.ts.
+app.get('/api/jobs/:id', requireAuth, handleGetJob);
 
 // Cache & Cost Control endpoints
 app.post('/api/cache/check', requireAuth, handleCacheCheck);

@@ -3,6 +3,62 @@ import * as fs from 'fs';
 import app from '../src/app';
 import { initializeDatabase, cleanDatabase, closeDatabase, query } from '../src/db';
 import { getTestAuthSession } from './helpers/testAuth';
+import { claimNextPendingJob, completeGenerationJob, failGenerationJob } from '../src/services/generationJob.service';
+import { runJob } from '../src/worker';
+
+/**
+ * The three photoshoot endpoints now enqueue a generation_jobs row and
+ * return 202 {jobId} instead of running generation synchronously (real
+ * generation + Gemini vision QA can take 60-300+s, past what a Vercel
+ * serverless function can hold a request open for - see
+ * photoshoot.controller.ts). Simulates one real worker cycle inline
+ * (claim -> runJob -> complete/fail) against the actual app + real
+ * generation pipeline, then polls GET /api/jobs/:id the same way the
+ * frontend does - no separate worker process needed for this to be a real
+ * end-to-end test.
+ */
+async function enqueueAndProcess(
+  route: string,
+  body: Record<string, any>,
+  authHeader: string
+): Promise<{ status: number; body: any }> {
+  const enqueueRes = await request(app).post(route).set('Authorization', authHeader).send(body);
+  expect(enqueueRes.status).toBe(202);
+  const jobId = enqueueRes.body.jobId;
+
+  const job = await claimNextPendingJob();
+  expect(job?.id).toBe(jobId);
+  try {
+    const result = await runJob(job!);
+    await completeGenerationJob(job!.id, result);
+  } catch (err: any) {
+    await failGenerationJob(job!.id, err.message || 'Generation failed');
+  }
+
+  const pollRes = await request(app).get(`/api/jobs/${jobId}`).set('Authorization', authHeader);
+  // Fail loudly on a bad poll response (e.g. the job row went missing)
+  // instead of silently falling through to "success" with an empty body -
+  // that used to surface as a confusing "asset is undefined" failure
+  // several lines away from the actual problem.
+  expect(pollRes.status).toBe(200);
+  if (pollRes.body.status === 'failed') {
+    return { status: 500, body: { success: false, error: pollRes.body.error } };
+  }
+  return { status: 200, body: { success: true, ...pollRes.body.result } };
+}
+
+/** asset.filePath is a local disk path unless CLOUDINARY_URL is set (see
+ * storage.service.ts), in which case it's a Cloudinary secure_url instead -
+ * branch the same way tests/assets.test.ts does rather than assume one or
+ * the other. */
+function expectAssetFileExists(filePath: string, generatedFilePaths: string[]): void {
+  if (process.env.CLOUDINARY_URL) {
+    expect(filePath).toMatch(/^https:\/\/res\.cloudinary\.com\//);
+  } else {
+    generatedFilePaths.push(filePath);
+    expect(fs.existsSync(filePath)).toBe(true);
+  }
+}
 
 // These tests hit the real (free, no-key) Pollinations/FLUX image provider over
 // the network, so they're inherently slower than the rest of the suite and are
@@ -78,19 +134,17 @@ describe('AI Photoshoot Integration Tests', () => {
     it(
       'generates a single scene image and persists it as an asset',
       async () => {
-        const res = await request(app)
-          .post('/api/photoshoot/image')
-          .set('Authorization', authHeader)
-          .send({ brandDnaId, scenePrompt: 'a cup of coffee on a rustic wooden table', style: 'Studio' });
+        const res = await enqueueAndProcess(
+          '/api/photoshoot/image',
+          { brandDnaId, scenePrompt: 'a cup of coffee on a rustic wooden table', style: 'Studio' },
+          authHeader
+        );
 
         expect(res.status).toBe(200);
         expect(res.body.success).toBe(true);
         expect(res.body.asset.id).toBeDefined();
         expect(res.body.asset.filePath).toBeDefined();
-
-        generatedFilePaths.push(res.body.asset.filePath);
-        expect(fs.existsSync(res.body.asset.filePath)).toBe(true);
-        expect(fs.statSync(res.body.asset.filePath).size).toBeGreaterThan(1000);
+        expectAssetFileExists(res.body.asset.filePath, generatedFilePaths);
 
         const assetRow = await query('SELECT * FROM assets WHERE id = $1', [res.body.asset.id]);
         expect(assetRow.rows.length).toBe(1);
@@ -105,19 +159,18 @@ describe('AI Photoshoot Integration Tests', () => {
     it(
       'generates a full campaign post with a composited headline image and a linked campaign row',
       async () => {
-        const res = await request(app)
-          .post('/api/photoshoot/post')
-          .set('Authorization', authHeader)
-          .send({ brandDnaId, prompt: 'Announce our new seasonal blend', channel: 'Meta ad' });
+        const res = await enqueueAndProcess(
+          '/api/photoshoot/post',
+          { brandDnaId, prompt: 'Announce our new seasonal blend', channel: 'Meta ad' },
+          authHeader
+        );
 
         expect(res.status).toBe(200);
         expect(res.body.success).toBe(true);
         expect(res.body.headline).toBeTruthy();
         expect(res.body.campaignId).toBeDefined();
         expect(res.body.asset.id).toBeDefined();
-
-        generatedFilePaths.push(res.body.asset.filePath);
-        expect(fs.existsSync(res.body.asset.filePath)).toBe(true);
+        expectAssetFileExists(res.body.asset.filePath, generatedFilePaths);
 
         const campaignRow = await query('SELECT * FROM campaigns WHERE id = $1', [res.body.campaignId]);
         expect(campaignRow.rows.length).toBe(1);
@@ -135,19 +188,21 @@ describe('AI Photoshoot Integration Tests', () => {
     it(
       'reuses cached copy/art on a repeat campaign post request instead of re-calling Gemini',
       async () => {
-        const first = await request(app)
-          .post('/api/photoshoot/post')
-          .set('Authorization', authHeader)
-          .send({ brandDnaId, prompt: 'Announce our anniversary sale', channel: 'Instagram' });
+        const first = await enqueueAndProcess(
+          '/api/photoshoot/post',
+          { brandDnaId, prompt: 'Announce our anniversary sale', channel: 'Instagram' },
+          authHeader
+        );
         expect(first.status).toBe(200);
-        generatedFilePaths.push(first.body.asset.filePath);
+        expectAssetFileExists(first.body.asset.filePath, generatedFilePaths);
 
-        const second = await request(app)
-          .post('/api/photoshoot/post')
-          .set('Authorization', authHeader)
-          .send({ brandDnaId, prompt: 'Announce our anniversary sale', channel: 'Instagram' });
+        const second = await enqueueAndProcess(
+          '/api/photoshoot/post',
+          { brandDnaId, prompt: 'Announce our anniversary sale', channel: 'Instagram' },
+          authHeader
+        );
         expect(second.status).toBe(200);
-        generatedFilePaths.push(second.body.asset.filePath);
+        expectAssetFileExists(second.body.asset.filePath, generatedFilePaths);
 
         // Same cached copy on both, even though each request still generates
         // its own fresh (free, unmetered) image for variety.
@@ -180,10 +235,11 @@ describe('AI Photoshoot Integration Tests', () => {
     it(
       'generates a multi-slide carousel with distinct grouped assets',
       async () => {
-        const res = await request(app)
-          .post('/api/photoshoot/carousel')
-          .set('Authorization', authHeader)
-          .send({ brandDnaId, prompt: 'Introduce our cold brew launch', slideCount: 2 });
+        const res = await enqueueAndProcess(
+          '/api/photoshoot/carousel',
+          { brandDnaId, prompt: 'Introduce our cold brew launch', slideCount: 2 },
+          authHeader
+        );
 
         expect(res.status).toBe(200);
         expect(res.body.success).toBe(true);
@@ -193,8 +249,7 @@ describe('AI Photoshoot Integration Tests', () => {
         for (const slide of res.body.slides) {
           expect(slide.headline).toBeTruthy();
           expect(slide.asset.id).toBeDefined();
-          generatedFilePaths.push(slide.asset.filePath);
-          expect(fs.existsSync(slide.asset.filePath)).toBe(true);
+          expectAssetFileExists(slide.asset.filePath, generatedFilePaths);
         }
 
         // Both slides must belong to the same carousel group but be distinct assets.

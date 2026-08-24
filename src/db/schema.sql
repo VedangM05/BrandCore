@@ -297,4 +297,28 @@ ALTER TABLE password_reset_tokens ENABLE ROW LEVEL SECURITY;
 ALTER TABLE chat_messages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE crawl_pages ENABLE ROW LEVEL SECURITY;
 
+-- Async generation jobs (photoshoot.service.ts's image/post/carousel
+-- pipelines) - these can take 60-300+s end to end (real image generation +
+-- Gemini vision Brand QA), well past Vercel serverless's function duration
+-- ceiling (confirmed live: 504 Gateway Timeout on a real campaign image
+-- post). The Vercel-hosted API now only enqueues a row here and returns
+-- immediately; a separate long-running worker (src/worker.ts, deployed to
+-- Railway - no serverless duration limit there) polls for pending rows and
+-- does the actual generation, writing the result back here for the
+-- frontend to poll (GET /api/jobs/:id).
+CREATE TABLE IF NOT EXISTS generation_jobs (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    type VARCHAR(50) NOT NULL, -- 'photoshoot_image' | 'photoshoot_post' | 'photoshoot_carousel'
+    status VARCHAR(20) NOT NULL DEFAULT 'pending', -- 'pending' | 'processing' | 'completed' | 'failed'
+    payload JSONB NOT NULL,
+    result JSONB,
+    error TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_generation_jobs_status ON generation_jobs(status);
+CREATE INDEX IF NOT EXISTS idx_generation_jobs_user ON generation_jobs(user_id);
+ALTER TABLE generation_jobs ENABLE ROW LEVEL SECURITY;
+
 
