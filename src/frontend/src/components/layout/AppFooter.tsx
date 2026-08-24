@@ -11,10 +11,6 @@ export const AppFooter: React.FC = () => (
       <Link to="/terms" className="hover:text-brand-text transition-colors">
         Terms
       </Link>
-      <a href="mailto:support@brandcore.app" className="hover:text-brand-text transition-colors">
-        Support
-      </a>
-      <span className="font-mono text-brand-faint">v1.0.0</span>
     </nav>
   </footer>
 );
