@@ -1,5 +1,3 @@
-import * as fs from 'fs';
-import * as path from 'path';
 import * as crypto from 'crypto';
 import { trace, SpanStatusCode, Span } from '@opentelemetry/api';
 import { generateImage, fetchSiteImage, GeneratedImage } from './image.service';
@@ -7,25 +5,10 @@ import { compositeHeadlineOnImage, normalizeImage } from './composite.service';
 import { resolveBrandDna } from './brandDna.service';
 import { runImageBrandQaNode, ImageQaResult, getCachedOrGenerateCopyAndArt } from './creative.service';
 import { createAsset, AssetRecord } from './asset.service';
+import { saveImageBuffer } from './storage.service';
 import { query } from '../db';
 
 const tracer = trace.getTracer('brandcore-photoshoot-pipeline');
-
-const UPLOADS_DIR = path.join(process.cwd(), 'uploads');
-
-function ensureUploadsDir(): void {
-  if (!fs.existsSync(UPLOADS_DIR)) {
-    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
-  }
-}
-
-function saveBufferToUploads(buffer: Buffer, extension: string): string {
-  ensureUploadsDir();
-  const fileName = `${crypto.randomUUID()}.${extension}`;
-  const filePath = path.join(UPLOADS_DIR, fileName);
-  fs.writeFileSync(filePath, buffer);
-  return filePath;
-}
 
 const STYLE_PROMPT_HINTS: Record<string, string> = {
   Studio: 'clean studio backdrop, softbox lighting, product-focused, minimal shadows',
@@ -243,7 +226,7 @@ export async function generatePhotoshootImage(
 
       const { generated, qa } = await generateBrandQaApprovedImage(fullPrompt, width, height, brandDna, undefined, scenePrompt);
       const normalized = await normalizeImage(generated.buffer, width, height);
-      const filePath = saveBufferToUploads(normalized, 'jpg');
+      const filePath = await saveImageBuffer(normalized, 'jpg');
 
       const asset = await createAsset({
         userId,
@@ -331,12 +314,12 @@ export async function generateCampaignPost(
         height,
       });
 
-      const filePath = saveBufferToUploads(composited, 'jpg');
+      const filePath = await saveImageBuffer(composited, 'jpg');
       // Persisted separately from the flattened asset so the editor can be
       // reopened later (from the Asset Library) with the text-free background
       // still available - see resolveAssetEditorBackground / GET
       // /api/assets/:id/raw-background.
-      const rawBackgroundPath = saveBufferToUploads(rawBackground, 'jpg');
+      const rawBackgroundPath = await saveImageBuffer(rawBackground, 'jpg');
 
       const campaignRes = await query(
         `INSERT INTO campaigns
@@ -469,8 +452,8 @@ export async function generateCarousel(
           height,
         });
 
-        const filePath = saveBufferToUploads(composited, 'jpg');
-        const rawBackgroundPath = saveBufferToUploads(rawBackground, 'jpg');
+        const filePath = await saveImageBuffer(composited, 'jpg');
+        const rawBackgroundPath = await saveImageBuffer(rawBackground, 'jpg');
 
         const asset = await createAsset({
           userId,

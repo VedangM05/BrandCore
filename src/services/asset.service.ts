@@ -3,6 +3,7 @@ import { query } from '../db';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Readable } from 'stream';
+import { isCloudinaryConfigured, isTrustedRemoteAssetUrl, saveImageBuffer } from './storage.service';
 
 const tracer = trace.getTracer('brandcore-asset-service');
 
@@ -31,6 +32,20 @@ function assertPathWithinUploads(filePath: string): string {
     throw err;
   }
   return resolved;
+}
+
+/**
+ * Same trust boundary as assertPathWithinUploads, extended for Cloudinary:
+ * a filePath is only ever valid if it's either a local path confined to
+ * UPLOADS_ROOT, or a URL on Cloudinary's own domain (storage.service.ts's
+ * isTrustedRemoteAssetUrl - never "any https:// URL", which would turn
+ * getAssetStream's server-side fetch into an SSRF primitive against
+ * caller-controlled input). Throws the same 404 as assertPathWithinUploads
+ * for anything else.
+ */
+function assertValidAssetFilePath(filePath: string): string {
+  if (isTrustedRemoteAssetUrl(filePath)) return filePath;
+  return assertPathWithinUploads(filePath);
 }
 
 export interface AssetRecord {
@@ -192,14 +207,15 @@ export async function createAsset(asset: Omit<AssetRecord, 'id' | 'createdAt'>):
     span.setAttribute('asset.type', asset.type);
 
     // Reject at creation time, not just at read/write time (getAssetStream/
-    // updateAsset) - every legitimate caller (photoshoot.service.ts) already
-    // only ever passes a path under its own UPLOADS_DIR, so this is a no-op
-    // for real usage and only blocks the exploit path
-    // (POST /api/assets accepts `filePath` directly from the request body -
-    // see getAssetStream's docstring for the full vulnerability this
-    // closes). Failing here means a bad path is never even persisted to
-    // the assets table in the first place.
-    assertPathWithinUploads(asset.filePath);
+    // updateAsset) - every legitimate caller (photoshoot.service.ts, via
+    // storage.service.ts) already only ever passes a path under its own
+    // UPLOADS_DIR or a Cloudinary secure_url, so this is a no-op for real
+    // usage and only blocks the exploit path (POST /api/assets accepts
+    // `filePath` directly from the request body - see getAssetStream's
+    // docstring for the full vulnerability this closes). Failing here means
+    // a bad path is never even persisted to the assets table in the first
+    // place.
+    assertValidAssetFilePath(asset.filePath);
 
     const res = await query(
       `INSERT INTO assets
@@ -261,16 +277,28 @@ export async function updateAsset(id: string, input: UpdateAssetInput): Promise<
       return null;
     }
 
+    let filePath = existing.filePath;
     if (input.fileBuffer) {
-      // Same UPLOADS_ROOT confinement as getAssetStream (read) - without
-      // this, an asset created via the unvalidated POST /api/assets
-      // `filePath` field (see getAssetStream's docstring) could point
-      // anywhere on disk, and this write would overwrite it with
-      // attacker-controlled bytes - an arbitrary file *write*, not just a
-      // read, since PUT /api/assets/:id lets any owner supply new image
-      // bytes for their own asset.
-      const targetPath = assertPathWithinUploads(existing.filePath);
-      fs.writeFileSync(targetPath, input.fileBuffer);
+      if (isCloudinaryConfigured()) {
+        // Cloudinary has no "overwrite this exact object" primitive the way
+        // local disk did - upload as a new object and repoint file_path at
+        // it instead. Same asset row/id throughout, so every caller keyed
+        // on the id (not the file_path value itself) sees a seamless
+        // update; the old Cloudinary object is simply orphaned (not worth
+        // adding a delete call for - this app has no storage-quota
+        // pressure at its current scale).
+        filePath = await saveImageBuffer(input.fileBuffer, 'jpg');
+      } else {
+        // Same UPLOADS_ROOT confinement as getAssetStream (read) - without
+        // this, an asset created via the unvalidated POST /api/assets
+        // `filePath` field (see getAssetStream's docstring) could point
+        // anywhere on disk, and this write would overwrite it with
+        // attacker-controlled bytes - an arbitrary file *write*, not just a
+        // read, since PUT /api/assets/:id lets any owner supply new image
+        // bytes for their own asset.
+        const targetPath = assertPathWithinUploads(existing.filePath);
+        fs.writeFileSync(targetPath, input.fileBuffer);
+      }
     }
 
     const fileSize = input.fileBuffer ? input.fileBuffer.length : existing.fileSize;
@@ -280,10 +308,11 @@ export async function updateAsset(id: string, input: UpdateAssetInput): Promise<
       `UPDATE assets
        SET mime_type = $1,
            file_size = $2,
-           meta_data = COALESCE(meta_data, '{}'::jsonb) || $3::jsonb
-       WHERE id = $4
+           file_path = $3,
+           meta_data = COALESCE(meta_data, '{}'::jsonb) || $4::jsonb
+       WHERE id = $5
        RETURNING id, user_id, brand_dna_id, campaign_id, name, type, file_path, mime_type, file_size, tags, meta_data, created_at`,
-      [mimeType, fileSize, JSON.stringify(input.metaData || {}), id]
+      [mimeType, fileSize, filePath, JSON.stringify(input.metaData || {}), id]
     );
 
     if (res.rows.length === 0) {
@@ -323,15 +352,28 @@ export async function getAssetStream(filePath: string): Promise<{ stream: Readab
     // 404, not 403 - matches this app's own "unowned/invalid = not found"
     // pattern elsewhere (asset.controller.ts's loadOwnedAsset,
     // brandDna.service.ts) rather than confirming to an attacker that a
-    // path exists but is merely forbidden. assertPathWithinUploads throws
+    // path exists but is merely forbidden. assertValidAssetFilePath throws
     // with .status = 404 already, so a rejection here surfaces exactly
     // like a missing file to the caller.
-    const resolved = assertPathWithinUploads(filePath);
+    const resolved = assertValidAssetFilePath(filePath);
 
-    // Local filesystem stream path (uploads/ - see saveBufferToUploads in
-    // photoshoot.service.ts). An in-memory-buffer lookup used to be checked
-    // first here for "fast test streaming" but nothing anywhere ever
-    // populated it (tests write real files to disk instead) - removed.
+    if (isTrustedRemoteAssetUrl(resolved)) {
+      const res = await fetch(resolved);
+      if (!res.ok || !res.body) {
+        const notFoundError: any = new Error(`Asset file not found on Cloudinary: ${path.basename(filePath)}`);
+        notFoundError.status = 404;
+        throw notFoundError;
+      }
+      const contentLength = Number(res.headers.get('content-length')) || 0;
+      span.setAttribute('s3.bytes', contentLength);
+      span.setStatus({ code: SpanStatusCode.OK });
+      return { stream: Readable.fromWeb(res.body as any), fileSize: contentLength };
+    }
+
+    // Local filesystem stream path (uploads/ - see storage.service.ts's
+    // saveToLocalDisk). An in-memory-buffer lookup used to be checked first
+    // here for "fast test streaming" but nothing anywhere ever populated it
+    // (tests write real files to disk instead) - removed.
     if (fs.existsSync(resolved)) {
       const stats = fs.statSync(resolved);
       const stream = fs.createReadStream(resolved);

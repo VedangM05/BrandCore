@@ -196,7 +196,7 @@ describe('Asset Library & History Module Integration Tests', () => {
     const ONE_PX_PNG_DATA_URL =
       'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 
-    it('overwrites the asset file in place and merges metaData, keeping the same id', async () => {
+    it('overwrites the asset content and merges metaData, keeping the same id', async () => {
       const id = sampleAssetIds[0];
       const before = await query('SELECT file_path, file_size FROM assets WHERE id = $1', [id]);
 
@@ -211,11 +211,21 @@ describe('Asset Library & History Module Integration Tests', () => {
       expect(res.body.asset.metaData.editorState.textLayers[0].text).toBe('Edited');
 
       const after = await query('SELECT file_path, file_size, meta_data FROM assets WHERE id = $1', [id]);
-      expect(after.rows[0].file_path).toBe(before.rows[0].file_path); // same path/id, overwritten in place
       expect(after.rows[0].file_size).not.toBe(before.rows[0].file_size);
 
-      const onDisk = fs.readFileSync(after.rows[0].file_path);
-      expect(onDisk.length).toBe(after.rows[0].file_size);
+      if (process.env.CLOUDINARY_URL) {
+        // Cloudinary has no "overwrite this exact object" primitive the way
+        // local disk does - storage.service.ts uploads a new object and
+        // repoints file_path at it instead. Same asset id throughout is
+        // what actually matters (every caller keys on the id, not the raw
+        // file_path value), asserted above already.
+        expect(after.rows[0].file_path).not.toBe(before.rows[0].file_path);
+        expect(after.rows[0].file_path).toMatch(/^https:\/\/res\.cloudinary\.com\//);
+      } else {
+        expect(after.rows[0].file_path).toBe(before.rows[0].file_path); // same path/id, overwritten in place
+        const onDisk = fs.readFileSync(after.rows[0].file_path);
+        expect(onDisk.length).toBe(after.rows[0].file_size);
+      }
     });
 
     it('returns 404 for an unknown asset id', async () => {
