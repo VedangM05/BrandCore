@@ -14,7 +14,7 @@ import {
   handleForgotPassword,
   handleResetPassword,
 } from './controllers/auth.controller';
-import { handleDnaScan, handleUpdateBrandDna } from './controllers/dna.controller';
+import { handleDnaScan, handleUpdateBrandDna, handleGetBrandDna } from './controllers/dna.controller';
 import { handleAskBrandQuestion, handleKnowledgeStatus, handleGetChatHistory } from './controllers/chat.controller';
 import { handleRunCoordinator } from './controllers/coordinator.controller';
 import { handleListProjects, handleDeleteProject } from './controllers/project.controller';
@@ -93,6 +93,7 @@ app.post('/api/auth/reset-password', authRateLimiter, handleResetPassword);
 // DNA endpoints
 app.post('/api/dna/scan', requireAuth, enforceQuotaMiddleware, handleDnaScan);
 app.post('/api/coordinator/run', requireAuth, enforceQuotaMiddleware, handleRunCoordinator);
+app.get('/api/dna/:id', requireAuth, handleGetBrandDna);
 app.patch('/api/dna/:id', requireAuth, handleUpdateBrandDna);
 app.post('/api/dna/:id/chat', requireAuth, enforceQuotaMiddleware, handleAskBrandQuestion);
 app.get('/api/dna/:id/knowledge-status', requireAuth, handleKnowledgeStatus);

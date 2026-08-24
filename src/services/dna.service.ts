@@ -313,6 +313,30 @@ export interface BrandDnaRecord {
 }
 
 /**
+ * Fetches a previously-scanned brand's full DNA record, same shape as
+ * runDnaScan's own response - added because there was previously no way to
+ * re-fetch this after a scan; the frontend only ever had it in memory from
+ * the scan response itself, so a page refresh (or opening a brand from the
+ * project list without having just scanned it) showed an empty DNA view and
+ * no chat panel, even though the data was sitting in crawl_results the
+ * whole time. Ownership-scoped like updateBrandDna: a nonexistent id and
+ * another user's id both just return null (controller 404s either way).
+ */
+export async function getBrandDnaById(id: string, userId: string): Promise<DnaScanResult | null> {
+  const res = await query(
+    `SELECT id, url, title, meta_description, markdown_content AS markdown, logo_url, site_images,
+            colors, font_pairings, tone, dom_hierarchy, tagline, mission, audience, value_proposition
+     FROM crawl_results WHERE id = $1 AND user_id = $2`,
+    [id, userId]
+  );
+  if (res.rows.length === 0) return null;
+  // links isn't persisted (crawl_results has no such column - it was only
+  // ever used transiently during the scan itself), so it's always empty on
+  // a re-fetch; nothing downstream (BusinessDnaView) reads it.
+  return { success: true, links: [], ...res.rows[0] };
+}
+
+/**
  * Applies user corrections on top of the auto-extracted Business DNA
  * (colors/font/tone/name/tagline only - the deeper synthesized fields like
  * mission/audience/value_proposition aren't surfaced in the DNA editor UI,

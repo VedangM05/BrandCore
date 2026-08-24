@@ -1,5 +1,5 @@
 import { Request, Response } from 'express';
-import { runDnaScan, updateBrandDna } from '../services/dna.service';
+import { runDnaScan, updateBrandDna, getBrandDnaById } from '../services/dna.service';
 import { checkUrlSafeToFetch } from '../services/ssrf.service';
 
 export async function handleDnaScan(req: Request, res: Response): Promise<void> {
@@ -32,6 +32,27 @@ export async function handleDnaScan(req: Request, res: Response): Promise<void> 
   } catch (error: any) {
     console.error('[DNA] Scan failed:', error.message);
     res.status(500).json({ error: error.message || 'Internal server error during website crawl/parse' });
+  }
+}
+
+export async function handleGetBrandDna(req: Request, res: Response): Promise<void> {
+  const { id } = req.params;
+  if (!req.user) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  try {
+    const brandDna = await getBrandDnaById(id, req.user.userId);
+    if (!brandDna) {
+      // Same response whether the id doesn't exist or belongs to another
+      // user, matching handleUpdateBrandDna below.
+      res.status(404).json({ error: `Brand DNA not found with ID: ${id}` });
+      return;
+    }
+    res.status(200).json(brandDna);
+  } catch (error: any) {
+    console.error('[DNA] Fetch failed:', error.message);
+    res.status(500).json({ error: error.message || 'Internal server error fetching brand DNA' });
   }
 }
 

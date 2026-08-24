@@ -1,4 +1,4 @@
-import React, { useRef, useState, Suspense, lazy } from 'react';
+import React, { useEffect, useRef, useState, Suspense, lazy } from 'react';
 import { useNavigate } from 'react-router-dom';
 import gsap from 'gsap';
 import { useGSAP } from '@gsap/react';
@@ -10,7 +10,7 @@ import { WorkspaceHeader } from './layout/WorkspaceHeader';
 import { AppFooter } from './layout/AppFooter';
 import { Spinner } from './ui/Spinner';
 import { VerifyEmailBanner } from './auth/VerifyEmailBanner';
-import { apiRequestJson } from '../api/client';
+import { apiRequestJson, fetchBrandDna } from '../api/client';
 import { prefersReducedMotion } from '../lib/motion';
 
 // Code-split per tab (React.lazy) instead of shipping every view - and
@@ -55,6 +55,46 @@ export const DashboardShell: React.FC<{ children?: React.ReactNode }> = ({ child
   const [websiteUrl, setWebsiteUrl] = useState('');
   const [isScanningDna, setIsScanningDna] = useState(false);
   const [dnaResults, setDnaResults] = useState<DnaResults | null>(null);
+
+  // Re-fetches the full DNA record whenever the active project changes -
+  // including on first mount/page refresh, when dnaResults otherwise starts
+  // empty with nothing to ever populate it (this used to only ever be set
+  // right after a scan's own response, in memory, so it - and everything
+  // gated on it, including the whole BrandChatPanel - vanished on refresh
+  // even though the data and the chat history were both already persisted
+  // server-side). A brief redundant refetch right after a fresh scan
+  // (activeProject changes there too) is harmless.
+  useEffect(() => {
+    if (!activeProject?.id) {
+      setDnaResults(null);
+      return;
+    }
+    if (activeProject.url) setWebsiteUrl(activeProject.url);
+    let cancelled = false;
+    fetchBrandDna(activeProject.id)
+      .then((data) => {
+        if (cancelled || !data) return;
+        setDnaResults({
+          id: data.id,
+          brandName: data.title || activeProject.name,
+          colors: data.colors && data.colors.length > 0 ? data.colors : ['#4f46e5', '#f97316', '#0ea5e9', '#10b981'],
+          tone: data.tone || 'Modern, Professional, and Innovative',
+          font: data.font_pairings || 'Plus Jakarta Sans & Inter',
+          tagline: data.tagline,
+          mission: data.mission,
+          audience: data.audience,
+          valueProposition: data.value_proposition,
+          logoUrl: data.logo_url,
+          siteImages: data.site_images,
+        });
+      })
+      .catch((err) => {
+        console.error('[DNA] Failed to load brand DNA for', activeProject.id, err);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeProject?.id]);
 
   const handleTabChange = (tab: TabId) => {
     setActiveTab(tab);

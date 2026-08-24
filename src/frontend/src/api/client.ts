@@ -152,6 +152,38 @@ export interface BrandDnaRecord {
   font_pairings: string | null;
 }
 
+export interface FullBrandDna {
+  id: string;
+  title?: string;
+  colors?: string[];
+  tone?: string;
+  font_pairings?: string;
+  tagline?: string;
+  mission?: string;
+  audience?: string;
+  value_proposition?: string;
+  logo_url?: string;
+  site_images?: { url: string; alt: string }[];
+}
+
+/**
+ * Re-fetches a previously-scanned brand's full DNA - same response shape as
+ * POST /api/dna/scan. Needed because that scan response was previously the
+ * *only* place this data ever came from: nothing refetched it on mount, so
+ * a page refresh (or switching to a brand you didn't just scan) showed an
+ * empty DNA view and no chat panel even though it was sitting in the
+ * database the whole time. Returns null on 404 (not found / not yours)
+ * rather than throwing - callers treat "nothing to show yet" as normal.
+ */
+export async function fetchBrandDna(id: string): Promise<FullBrandDna | null> {
+  const response = await apiRequest(`/api/dna/${id}`);
+  if (response.status === 404) return null;
+  if (!response.ok) {
+    throw new Error((await response.json().catch(() => null))?.error || 'Failed to load brand DNA');
+  }
+  return response.json();
+}
+
 /** Persists a correction to the auto-extracted Business DNA - see BusinessDnaView.tsx. */
 export async function updateBrandDna(id: string, updates: BrandDnaUpdate): Promise<BrandDnaRecord> {
   const data = await apiRequestJson<{ brandDna: BrandDnaRecord }>(`/api/dna/${id}`, {
