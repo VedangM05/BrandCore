@@ -31,7 +31,15 @@ export const AuthLayout: React.FC<AuthLayoutProps> = ({ title, subtitle, childre
     <div className="min-h-dvh bg-brand-bg flex">
       <a href="#auth-form" className="skip-link">Skip to form</a>
 
-      <aside className="hidden lg:flex lg:w-[44%] relative bg-brand-ink text-brand-ink-text flex-col justify-between p-12 overflow-hidden">
+      {/* Was flex-col justify-between with the heading block pinned to the
+          top - fine at typical laptop heights, but on a tall/large monitor
+          it left a growing dead zone between the heading and the copyright
+          line pinned at the bottom, with nothing scaling to fill it. Logo
+          and copyright stay pinned top/bottom (shrink-0); the heading block
+          now lives in a flex-1 wrapper that vertically centers it in
+          whatever space is actually available, so it uses the panel
+          instead of floating in the top-left corner of it. */}
+      <aside className="hidden lg:flex lg:w-[44%] relative bg-brand-ink text-brand-ink-text flex-col p-12 overflow-hidden">
         <div
           className="pointer-events-none absolute inset-0 opacity-40"
           style={{
@@ -40,31 +48,36 @@ export const AuthLayout: React.FC<AuthLayoutProps> = ({ title, subtitle, childre
           }}
           aria-hidden="true"
         />
-        <div className="relative">
-          <div className="flex items-center gap-2.5">
-            <LogoMark className="w-8 h-8 text-brand-bg" />
-            <span className="text-base font-semibold tracking-tight">BrandCore</span>
-          </div>
-          <h1 className="font-display text-[2.75rem] leading-[1.08] mt-16 tracking-tightest text-brand-bg max-w-md">
+        <div className="relative flex items-center gap-2.5 shrink-0">
+          <LogoMark className="w-8 h-8 text-brand-bg" />
+          <span className="text-base font-semibold tracking-tight">BrandCore</span>
+        </div>
+        <div className="relative flex-1 flex flex-col justify-center">
+          <h1 className="font-display text-[2.75rem] 2xl:text-[3.25rem] leading-[1.08] tracking-tightest text-brand-bg max-w-md 2xl:max-w-lg">
             Your brand&rsquo;s voice, read once and reused everywhere.
           </h1>
-          <p className="text-white/50 mt-5 leading-relaxed max-w-sm text-[15px]">
+          <p className="text-white/50 mt-5 leading-relaxed max-w-sm 2xl:max-w-md text-[15px] 2xl:text-base">
             Scan a website to extract its identity, then plan and draft on-brand campaign copy from that
             single source of truth.
           </p>
         </div>
-        <p className="relative text-xs text-white/35 font-mono">&copy; {new Date().getFullYear()} BrandCore</p>
+        <p className="relative text-xs text-white/35 font-mono shrink-0">&copy; {new Date().getFullYear()} BrandCore</p>
       </aside>
 
       <main className="flex-1 flex items-center justify-center p-6 sm:p-10">
-        <div className="w-full max-w-[26rem]" ref={formRef} id="auth-form">
+        {/* max-w-[26rem] alone never grew past that regardless of how much
+            room the panel actually had - widened (and the card given a
+            touch more breathing room) at 2xl+ only, same "don't touch
+            normal desktop widths" rule DashboardShell's own max-width fix
+            already follows. */}
+        <div className="w-full max-w-[26rem] 2xl:max-w-[30rem]" ref={formRef} id="auth-form">
           <div className="lg:hidden flex items-center gap-2 mb-10">
             <LogoMark className="w-7 h-7 text-brand-primary" />
             <span className="text-base font-semibold text-brand-text">BrandCore</span>
           </div>
 
-          <div className="panel p-8">
-            <h2 className="font-display text-3xl tracking-tighter text-brand-text">{title}</h2>
+          <div className="panel p-8 2xl:p-10">
+            <h2 className="font-display text-3xl 2xl:text-4xl tracking-tighter text-brand-text">{title}</h2>
             <p className="text-sm text-brand-muted mt-2 mb-7 leading-relaxed">{subtitle}</p>
             {children}
           </div>
