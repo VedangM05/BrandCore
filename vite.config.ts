@@ -32,7 +32,14 @@ export default defineConfig(({ mode }) => {
     },
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, 'src')
+        // Was pointing at repo-root src/ (the backend's tree) - dead
+        // config, nothing in the frontend actually imported via '@/' until
+        // shadcn's generated components (components.json's aliases,
+        // tsconfig.json's matching "paths") started expecting it to mean
+        // src/frontend/src/, same as every other frontend tool already
+        // assumes. Repointed to match; confirmed nothing relied on the old
+        // meaning first.
+        '@': path.resolve(__dirname, 'src/frontend/src')
       }
     }
   };

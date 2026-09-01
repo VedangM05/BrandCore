@@ -37,6 +37,56 @@ module.exports = {
           warning: 'var(--color-state-warning)',
           'warning-text': 'var(--color-state-warning-text)',
         },
+        // shadcn/ui's semantic token names (bg-primary, text-muted-foreground,
+        // border-border, etc.) - added by `npx shadcn init`, then remapped by
+        // hand from the CLI's own default gray/oklch palette onto the exact
+        // same --color-* variables `brand.*` above already uses (see
+        // index.css's :root block). Tailwind v3.4+ resolves the /NN opacity
+        // modifier (e.g. outline-ring/50) against any CSS color value,
+        // hex-via-var() included - no RGB-triplet variable trick needed.
+        background: 'var(--background)',
+        foreground: 'var(--foreground)',
+        card: {
+          DEFAULT: 'var(--card)',
+          foreground: 'var(--card-foreground)',
+        },
+        popover: {
+          DEFAULT: 'var(--popover)',
+          foreground: 'var(--popover-foreground)',
+        },
+        primary: {
+          DEFAULT: 'var(--primary)',
+          foreground: 'var(--primary-foreground)',
+        },
+        secondary: {
+          DEFAULT: 'var(--secondary)',
+          foreground: 'var(--secondary-foreground)',
+        },
+        muted: {
+          DEFAULT: 'var(--muted)',
+          foreground: 'var(--muted-foreground)',
+        },
+        accent: {
+          DEFAULT: 'var(--accent)',
+          foreground: 'var(--accent-foreground)',
+        },
+        destructive: {
+          DEFAULT: 'var(--destructive)',
+          foreground: 'var(--destructive-foreground)',
+        },
+        border: 'var(--border)',
+        input: 'var(--input)',
+        ring: 'var(--ring)',
+        sidebar: {
+          DEFAULT: 'var(--sidebar)',
+          foreground: 'var(--sidebar-foreground)',
+          primary: 'var(--sidebar-primary)',
+          'primary-foreground': 'var(--sidebar-primary-foreground)',
+          accent: 'var(--sidebar-accent)',
+          'accent-foreground': 'var(--sidebar-accent-foreground)',
+          border: 'var(--sidebar-border)',
+          ring: 'var(--sidebar-ring)',
+        },
       },
       fontFamily: {
         sans: ['"Outfit"', '-apple-system', 'system-ui', 'sans-serif'],
@@ -49,6 +99,13 @@ module.exports = {
         panel: '0 1px 1px 0 rgba(23, 22, 15, 0.03), 0 4px 16px -8px rgba(23, 22, 15, 0.08)',
         lift: '0 8px 24px -12px rgba(23, 22, 15, 0.16)',
       },
+      // shadcn components conventionally scale rounded-sm/md/lg off a
+      // --radius CSS variable - deliberately NOT wired up that way here
+      // (--radius in index.css is set but unused by this block) so
+      // rounded-sm/md/lg keep the exact same fixed px values every
+      // existing component in this app already depends on. New shadcn
+      // components still render with valid, reasonably-sized corners from
+      // this same scale, just not radius-variable-driven ones.
       borderRadius: {
         sm: '4px',
         DEFAULT: '6px',

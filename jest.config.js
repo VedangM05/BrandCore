@@ -40,6 +40,11 @@ module.exports = {
       setupFilesAfterEnv: ['<rootDir>/tests/frontend/setup.ts'],
       moduleNameMapper: {
         '\\.(css|less|sass|scss)$': 'identity-obj-proxy',
+        // Mirrors vite.config.ts's '@' alias (-> src/frontend/src) - Jest
+        // doesn't read Vite's config at all, so shadcn's generated
+        // components (which import via '@/lib/utils' etc.) need this
+        // mapped separately or every test touching one fails to resolve it.
+        '^@/(.*)$': '<rootDir>/src/frontend/src/$1',
         // konva ships ESM that Jest can't parse from node_modules, and jsdom has no
         // real <canvas> 2D context anyway - canvas pixel content isn't assertable
         // via RTL, so the editor's canvas layer is mocked; its real (non-canvas)

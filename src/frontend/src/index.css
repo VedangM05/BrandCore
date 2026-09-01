@@ -37,6 +37,54 @@
   --color-state-danger-text: #9F2F2D;
   --color-state-warning: #FBF3DB;
   --color-state-warning-text: #956400;
+
+  /* shadcn/ui semantic tokens (added by `npx shadcn init`) - deliberately
+     NOT the CLI's own default palette. Its generated values were a
+     separate generic gray/oklch theme plus the Geist font, which would
+     have visually clashed with (and partly overridden, via `.dark`
+     targeting a class this app never sets) the warm-monochrome palette
+     and [data-theme]-based toggle above. These instead alias the exact
+     same --color-* variables so any shadcn component added later renders
+     in this app's actual theme with zero extra work, in both light and
+     dark mode, automatically. */
+  --background: var(--color-bg);
+  --foreground: var(--color-text);
+  --card: var(--color-surface);
+  --card-foreground: var(--color-text);
+  --popover: var(--color-surface);
+  --popover-foreground: var(--color-text);
+  --primary: var(--color-primary);
+  --primary-foreground: var(--color-ink-text);
+  --secondary: var(--color-sunken);
+  --secondary-foreground: var(--color-text);
+  --muted: var(--color-sunken);
+  --muted-foreground: var(--color-muted);
+  --accent: var(--color-primary-soft);
+  --accent-foreground: var(--color-primary-soft-text);
+  --destructive: var(--color-state-danger-text);
+  --destructive-foreground: var(--color-ink-text);
+  --border: var(--color-border);
+  --input: var(--color-border);
+  --ring: var(--color-primary);
+  --radius: 0.375rem;
+  /* Some shadcn components (e.g. Button's xs/sm sizes) reference these
+     directly as raw CSS custom properties in arbitrary Tailwind values
+     (min(var(--radius-md),10px)), bypassing the borderRadius theme key
+     entirely - defined here so those don't silently fall back to an
+     invalid/unset radius. Matches this app's own existing sm/md/lg scale
+     (see tailwind.config.js's borderRadius), not radius-relative. */
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 12px;
+  --sidebar: var(--color-surface);
+  --sidebar-foreground: var(--color-text);
+  --sidebar-primary: var(--color-primary);
+  --sidebar-primary-foreground: var(--color-ink-text);
+  --sidebar-accent: var(--color-primary-soft);
+  --sidebar-accent-foreground: var(--color-primary-soft-text);
+  --sidebar-border: var(--color-border);
+  --sidebar-ring: var(--color-primary);
 }
 
 :root[data-theme='dark'] {
@@ -152,6 +200,16 @@
     border-radius: 6px;
     font-size: 0.8125rem;
     font-weight: 600;
+  }
+  /* shadcn's default global reset also included `outline-ring/50` here -
+     dropped: this app already has its own explicit focus-ring rule
+     (:focus-visible above), and this Tailwind version doesn't resolve an
+     opacity modifier on outline-color utilities against a multi-level
+     var() chain at build time. border-border alone (a default border
+     *color* - harmless with the default border-width of 0, only visible
+     once a component also sets a width) is the actual useful part. */
+  * {
+    @apply border-border;
   }
 }
 

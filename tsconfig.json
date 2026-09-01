@@ -12,7 +12,15 @@
     "esModuleInterop": true,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
-    "resolveJsonModule": true
+    "resolveJsonModule": true,
+    // Mirrors vite.config.ts's own '@' alias (frontend-only there) at the
+    // TS level too - shadcn's CLI requires a real tsconfig path alias to
+    // init, and every backend file already resolves via plain relative
+    // imports, so this is additive/frontend-only in practice.
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["src/frontend/src/*"]
+    }
   },
   "include": ["src/**/*", "tests/**/*"],
   "exclude": ["node_modules", "dist"]
