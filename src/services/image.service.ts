@@ -4,7 +4,7 @@ const tracer = trace.getTracer('brandcore-image-service');
 
 const POLLINATIONS_BASE_URL = process.env.POLLINATIONS_BASE_URL || 'https://image.pollinations.ai';
 // Optional: a free Pollinations account token raises the anonymous rate limit
-// (~1 req/15s) and removes the watermark. Entirely optional - unset works fine.
+// (1 image per 45s) and removes the watermark. Entirely optional - unset works fine.
 const POLLINATIONS_TOKEN = process.env.POLLINATIONS_TOKEN;
 
 export interface GenerateImageOptions {
@@ -39,7 +39,7 @@ function sleep(ms: number): Promise<void> {
  * This is a free, open-model image generation backend chosen specifically
  * because it has no billing/quota wall - see src/services/image.service.ts
  * usage sites for context. Retries on rate-limit/5xx with backoff, since the
- * anonymous tier throttles to roughly one request per ~15s.
+ * anonymous tier only allows one image every 45s.
  */
 export async function generateImage(options: GenerateImageOptions): Promise<GeneratedImage> {
   return tracer.startActiveSpan('generate_image', async (span) => {
@@ -78,8 +78,11 @@ export async function generateImage(options: GenerateImageOptions): Promise<Gene
         const response = await fetch(url, { signal: controller.signal });
         clearTimeout(timeout);
 
-        if (response.status === 429 || response.status >= 500) {
-          const backoffMs = Math.min(16000, 2000 * 2 ** (attempt - 1));
+        // The free tier answers 402 with Retry-After once its limit (1 image
+        // per 45s per network, as of Dec 2026) is hit - waiting that long works.
+        const retryAfterMs = Math.min(60, Number(response.headers.get('retry-after')) || 0) * 1000;
+        if (response.status === 429 || response.status >= 500 || (response.status === 402 && retryAfterMs)) {
+          const backoffMs = retryAfterMs ? retryAfterMs + 1000 : Math.min(16000, 2000 * 2 ** (attempt - 1));
           span.addEvent('image_generation_retry', { attempt, status: response.status, backoffMs });
           lastError = new Error(`Image provider returned ${response.status}`);
           if (attempt < MAX_ATTEMPTS) {
