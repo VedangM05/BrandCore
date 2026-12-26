@@ -1,20 +1,18 @@
-# Long-running generation worker (src/worker.ts) - deploy to Railway/Render/
-# Fly, wherever a persistent process without Vercel's serverless duration
-# limit can run. Build context must be the repo root, e.g.:
-#   docker build -f worker/Dockerfile -t brandcore-worker .
-#
-# No Python/Playwright here (unlike the root Dockerfile) - this worker only
-# runs the image generation + Brand QA pipeline (photoshoot.service.ts),
-# which is pure Node; it never touches crawl_agent.py. No frontend build
-# either - this process has no HTTP/static-serving role at all.
-FROM node:20-bookworm
-
-WORKDIR /app
-
+# AWS Lambda (arm64) image for src/worker.ts. Build from the repo root:
+#   docker build --provenance=false -f worker/Dockerfile -t brandcore-worker .
+# (Lambda rejects the multi-part image format that provenance adds)
+FROM public.ecr.aws/lambda/nodejs:22 AS build
 COPY package.json package-lock.json ./
 RUN npm ci
+COPY tsconfig.json ./
+COPY src src
+RUN npx tsc
 
-COPY . .
-
-ENV NODE_ENV=production
-CMD ["npx", "tsx", "src/worker.ts"]
+FROM public.ecr.aws/lambda/nodejs:22
+# Arial-compatible font for the headline drawn onto images (composite.service.ts).
+RUN dnf install -y fontconfig liberation-sans-fonts && dnf clean all
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
+COPY --from=build /var/task/dist dist
+ENV NODE_ENV=production HOME=/tmp
+CMD ["dist/src/worker.handler"]

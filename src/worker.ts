@@ -1,10 +1,8 @@
-// Long-running generation worker - deployed separately from the main app
-// (Railway, same pattern as crawler/), specifically because it isn't
-// subject to Vercel serverless's function duration ceiling the way the main
-// API is. Polls generation_jobs (generationJob.service.ts) for pending rows
-// enqueued by photoshoot.controller.ts and runs the actual (potentially
-// 60-300+s) image generation + Brand QA pipeline that used to run inline in
-// the HTTP request and 504 on Vercel.
+// Image generation worker - deployed separately from the main app because
+// image generation + Brand QA takes 60-300+s, longer than Vercel allows.
+// Runs jobs queued in generation_jobs (generationJob.service.ts) two ways:
+//  - `handler`: on AWS Lambda (worker/Dockerfile), started per job.
+//  - `start`: a polling loop for local dev (`npm run worker`).
 import * as dotenv from 'dotenv';
 dotenv.config();
 
@@ -82,10 +80,34 @@ async function start(): Promise<void> {
   await loop();
 }
 
+/**
+ * AWS Lambda entrypoint. createGenerationJob calls this function's URL, which
+ * must answer quickly, so that call only re-invokes this same function in the
+ * background (no `requestContext`); the background run does the work.
+ */
+export async function handler(event: any, context: { getRemainingTimeInMillis(): number }) {
+  if (event.requestContext) {
+    const token = process.env.IMAGE_WORKER_TOKEN;
+    if (!token || event.headers?.authorization !== `Bearer ${token}`) return { statusCode: 401 };
+    // Provided by the Lambda runtime itself, so not in package.json.
+    const { LambdaClient, InvokeCommand } = require('@aws-sdk/client-lambda');
+    await new LambdaClient({}).send(
+      new InvokeCommand({ FunctionName: process.env.AWS_LAMBDA_FUNCTION_NAME, InvocationType: 'Event' })
+    );
+    return { statusCode: 202 };
+  }
+
+  // Also picks up any older pending jobs, while there's time to finish one.
+  while (context.getRemainingTimeInMillis() > 6 * 60 * 1000) {
+    const job = await claimNextPendingJob();
+    if (!job) return;
+    await processOneJob(job);
+  }
+}
+
 // Guarded so importing runJob from tests (photoshoot.test.ts) doesn't also
 // kick off the real polling loop as an import side effect - only runs when
-// this file is actually executed directly (`tsx src/worker.ts`, what
-// worker/Dockerfile's CMD does).
+// this file is actually executed directly (`tsx src/worker.ts`).
 if (require.main === module) {
   start().catch((err) => {
     console.error('[Worker] Fatal startup error:', err);

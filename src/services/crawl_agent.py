@@ -1,3 +1,4 @@
+import os
 import sys
 import json
 import asyncio
@@ -40,7 +41,7 @@ except ImportError:
     tracer = DummyTracer()
 
 try:
-    from crawl4ai import AsyncWebCrawler
+    from crawl4ai import AsyncWebCrawler, BrowserConfig
 except ImportError:
     print(json.dumps({
         "success": False,
@@ -589,13 +590,22 @@ async def main():
             crawl_span.set_attribute("robots_txt_allowed", is_allowed)
 
             # 2. Configure Crawl4AI with rate limiting & concurrency caps
-            async with AsyncWebCrawler(verbose=False) as crawler:
+            # CRAWLER_BROWSER_ARGS: extra Chromium flags some hosts need (AWS
+            # Lambda - see crawler/Dockerfile).
+            browser_config = BrowserConfig(verbose=False, extra_args=os.environ.get("CRAWLER_BROWSER_ARGS", "").split())
+            async with AsyncWebCrawler(config=browser_config) as crawler:
                 result = await crawler.arun(
                     url=url,
                     bypass_cache=True,
                     check_robots_txt=True,
                     magic=True
                 )
+                # Without this, a page that never loaded was reported as a
+                # successful scan titled "Untitled Page", and a rescan
+                # overwrote the brand's real data with it.
+                if not result.html:
+                    sys.stderr.write(f"Crawl failed: {result.error_message}\n")
+                    raise RuntimeError("Could not load this website. Please try again.")
 
                 title = ""
                 desc = ""

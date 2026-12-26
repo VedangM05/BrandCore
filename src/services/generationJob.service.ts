@@ -2,7 +2,7 @@ import { query } from '../db';
 
 // ponytail: plain Postgres-polling job queue, not BullMQ/Redis - this app
 // already has a real, always-on datastore (Supabase Postgres) that both the
-// Vercel API and the Railway worker (src/worker.ts) can reach, so it's a
+// Vercel API and the image worker (src/worker.ts) can reach, so it's a
 // smaller diff than standing up Redis just for this. No priority, no
 // backoff, no delayed retry - a failed job is just surfaced as failed and
 // the user regenerates. Fine at this app's current single-user-testing
@@ -48,7 +48,31 @@ export async function createGenerationJob(
      RETURNING id, user_id, type, status, payload, result, error, created_at, updated_at`,
     [userId, type, JSON.stringify(payload)]
   );
-  return mapRow(res.rows[0]);
+  const job = mapRow(res.rows[0]);
+  await startWorker(job.id);
+  return job;
+}
+
+/**
+ * Tells the image worker on AWS there's a job. Without IMAGE_WORKER_URL
+ * (local dev) the polling worker finds it instead. If the worker can't be
+ * reached, the job is failed right away rather than left pending forever.
+ */
+async function startWorker(jobId: string): Promise<void> {
+  const url = process.env.IMAGE_WORKER_URL;
+  if (!url) return;
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${process.env.IMAGE_WORKER_TOKEN || ''}` },
+      signal: AbortSignal.timeout(30000), // leaves room for a Lambda cold start
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  } catch (err: any) {
+    console.error('[Jobs] Could not start the image worker:', err.message);
+    await failGenerationJob(jobId, 'Image generation is temporarily unavailable. Please try again.');
+    throw new Error('Image generation is temporarily unavailable. Please try again.');
+  }
 }
 
 /**
