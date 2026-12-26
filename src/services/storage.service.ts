@@ -11,7 +11,7 @@ import * as crypto from 'crypto';
  * "EROFS: read-only file system, open '/var/task/uploads/...'" from the AI
  * Photoshoot flow). Degrades to local disk whenever CLOUDINARY_URL isn't
  * set, the same "optional infra" pattern used everywhere else in this
- * codebase (Redis, Qdrant, email) - so local dev/CI, which never set that
+ * codebase (Redis, email) - so local dev/CI, which never set that
  * var, are completely unaffected by any of this.
  */
 

@@ -49,8 +49,8 @@ describe('LangGraph website Q&A chatbot', () => {
     it('answers grounded in the indexed website content', async () => {
       // Retrieval (embeddings) is Gemini, answer generation is Groq (see
       // HANDOFF.md §21) - a genuinely grounded answer needs both configured.
-      if (!process.env.GEMINI_API_KEY || !process.env.GROQ_API_KEY) {
-        console.warn('[chat.test] Skipping - GEMINI_API_KEY and/or GROQ_API_KEY not configured');
+      if (!process.env.GROQ_API_KEY) {
+        console.warn('[chat.test] Skipping - GROQ_API_KEY not configured');
         return;
       }
 
@@ -82,8 +82,8 @@ describe('LangGraph website Q&A chatbot', () => {
     it('returns a grounded answer with sources', async () => {
       // Retrieval (embeddings) is Gemini, answer generation is Groq (see
       // HANDOFF.md §21) - a genuinely grounded answer needs both configured.
-      if (!process.env.GEMINI_API_KEY || !process.env.GROQ_API_KEY) {
-        console.warn('[chat.test] Skipping - GEMINI_API_KEY and/or GROQ_API_KEY not configured');
+      if (!process.env.GROQ_API_KEY) {
+        console.warn('[chat.test] Skipping - GROQ_API_KEY not configured');
         return;
       }
 

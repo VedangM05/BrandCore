@@ -80,7 +80,7 @@ ALTER TABLE crawl_results ADD COLUMN IF NOT EXISTS site_images JSONB;
 -- knowledge base in the whole site, not just the scanned page - see
 -- knowledgeBase.service.ts's indexBrandKnowledge. Replaced (not appended
 -- to) on every rescan of the same brand, same "stale content shouldn't
--- linger" pattern the Qdrant re-indexing itself already uses.
+-- linger" pattern knowledge_chunks (below) uses.
 CREATE TABLE IF NOT EXISTS crawl_pages (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     crawl_result_id UUID NOT NULL REFERENCES crawl_results(id) ON DELETE CASCADE,
@@ -89,6 +89,24 @@ CREATE TABLE IF NOT EXISTS crawl_pages (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_crawl_pages_crawl_result ON crawl_pages(crawl_result_id);
+
+-- Searchable chunks of each brand's website, with their vectors (the
+-- chatbot's Knowledge Base - see knowledgeBase.service.ts). embedding is
+-- NULL until our vectoriser (vectorizer/app.py, 1024 dimensions) has
+-- processed the row; keyword search is used while a brand has none. No vector
+-- index: every search is limited to one brand's few hundred rows, where an
+-- exact scan is fast.
+CREATE EXTENSION IF NOT EXISTS vector;
+CREATE TABLE IF NOT EXISTS knowledge_chunks (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    brand_dna_id UUID NOT NULL REFERENCES crawl_results(id) ON DELETE CASCADE,
+    type VARCHAR(50) NOT NULL, -- 'website_page' | 'brand_memory'
+    text TEXT NOT NULL,
+    source_url VARCHAR(2048),
+    embedding vector(1024),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_brand ON knowledge_chunks(brand_dna_id);
 
 CREATE TABLE IF NOT EXISTS campaigns (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -296,6 +314,7 @@ ALTER TABLE email_verification_tokens ENABLE ROW LEVEL SECURITY;
 ALTER TABLE password_reset_tokens ENABLE ROW LEVEL SECURITY;
 ALTER TABLE chat_messages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE crawl_pages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE knowledge_chunks ENABLE ROW LEVEL SECURITY;
 
 -- Async generation jobs (photoshoot.service.ts's image/post/carousel
 -- pipelines) - these can take 60-300+s end to end (real image generation +

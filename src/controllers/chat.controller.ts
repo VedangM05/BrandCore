@@ -1,7 +1,7 @@
 import { Request, Response } from 'express';
 import { askBrandQuestion, getChatHistory, ChatMessage } from '../services/chat.service';
 import { resolveBrandDna } from '../services/brandDna.service';
-import { qdrantService } from '../services/qdrant.service';
+import { hasIndexedContent } from '../services/knowledgeBase.service';
 
 const MAX_HISTORY_MESSAGES = 20;
 const MAX_QUESTION_LENGTH = 2000;
@@ -91,7 +91,7 @@ export async function handleKnowledgeStatus(req: Request, res: Response): Promis
       res.status(404).json({ error: `Brand DNA not found with ID: ${id}` });
       return;
     }
-    const ready = await qdrantService.hasIndexedContent(validDnaId);
+    const ready = await hasIndexedContent(validDnaId);
     res.status(200).json({ ready });
   } catch (error: any) {
     console.error('[Chat] Failed to check knowledge status:', error.message);

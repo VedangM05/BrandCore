@@ -38,7 +38,7 @@ function createRedisConnection(): IORedis | null {
  * observability demo endpoint) works either way, just without real
  * durability/concurrency control in fallback mode. This mirrors the same
  * "degrade gracefully when optional infra isn't configured" pattern used
- * everywhere else in this codebase (Google auth, email delivery, Qdrant).
+ * everywhere else in this codebase (Google auth, email delivery).
  *
  * BullMQ's real Worker model registers exactly one processor function per
  * queue at construction time - unlike the old fake API, individual jobs

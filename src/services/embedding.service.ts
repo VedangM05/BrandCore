@@ -3,100 +3,49 @@ import * as dotenv from 'dotenv';
 
 // Self-sufficient regardless of import order (mirrors auth.service.ts) -
 // this module can be imported standalone (e.g. by a test file that never
-// pulls in app.ts) without silently seeing an unset GEMINI_API_KEY just
+// pulls in app.ts) without silently seeing an unset VECTORIZER_URL just
 // because nothing else in that import graph happened to load .env first.
 dotenv.config();
 
 const tracer = trace.getTracer('brandcore-embedding-service');
 
-// gemini-embedding-001 outputs 3072-dim by default but supports Matryoshka
-// truncation via outputDimensionality - 768 is the smallest size Google
-// still recommends for good retrieval quality, and keeps the Qdrant
-// collection's storage/compute footprint far smaller than the full 3072-dim
-// vectors would (which matters at zero-cost/self-hosted scale).
-export const EMBEDDING_DIMENSIONS = 768;
-const EMBEDDING_MODEL = 'gemini-embedding-001';
-
 /**
- * Embeds a single piece of text via Gemini's embedding endpoint. Returns
- * null (never throws) when there's no GEMINI_API_KEY or the call fails -
- * every caller (qdrant.service.ts's indexing pipeline, chat.service.ts's
- * retrieval node) already has to handle "no knowledge base available"
- * gracefully, so an embedding failure degrades the same way a missing
- * Qdrant/Redis connection does, rather than crashing a scan or a chat reply.
+ * Embeds a single piece of text (1024 dimensions) via our own vectoriser
+ * (vectorizer/app.py). Returns null (never throws) when VECTORIZER_URL isn't
+ * set or the call fails - knowledgeBase.service.ts then falls back to
+ * keyword search, so an embedding failure degrades search quality rather
+ * than crashing a scan or a chat reply.
  */
 export async function embedText(text: string): Promise<number[] | null> {
+  const url = process.env.VECTORIZER_URL;
+  const trimmed = text.trim();
+  if (!url || !trimmed) return null;
+
   return tracer.startActiveSpan('embed_text', async (span) => {
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      span.setStatus({ code: SpanStatusCode.OK });
-      span.end();
-      return null;
-    }
-
-    // The API rejects empty content outright, and there's nothing
-    // meaningful to embed anyway.
-    const trimmed = text.trim();
-    if (!trimmed) {
-      span.setStatus({ code: SpanStatusCode.OK });
-      span.end();
-      return null;
-    }
-
     try {
-      const response = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${EMBEDDING_MODEL}:embedContent?key=${apiKey}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            content: { parts: [{ text: trimmed }] },
-            outputDimensionality: EMBEDDING_DIMENSIONS,
-          }),
-        }
-      );
-
-      if (!response.ok) {
-        span.setStatus({ code: SpanStatusCode.ERROR, message: `Gemini embedding call failed: ${response.status}` });
-        span.end();
-        return null;
-      }
-
-      const data = await response.json();
-      const values: number[] | undefined = data?.embedding?.values;
-      if (!Array.isArray(values) || values.length === 0) {
-        span.setStatus({ code: SpanStatusCode.ERROR, message: 'Gemini embedding response missing values' });
-        span.end();
-        return null;
-      }
-
-      span.setAttribute('embedding.dimensions', values.length);
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${process.env.VECTORIZER_TOKEN || ''}`,
+        },
+        body: JSON.stringify({ text: trimmed }),
+        signal: AbortSignal.timeout(30000), // leaves room for a Lambda cold start
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const { vector } = await response.json();
+      if (!Array.isArray(vector) || vector.length === 0) throw new Error('response missing vector');
       span.setStatus({ code: SpanStatusCode.OK });
-      span.end();
-      return values;
+      return vector;
     } catch (err: any) {
+      console.warn(`[Embedding] Vectoriser call failed: ${err.message}`);
       span.recordException(err);
       span.setStatus({ code: SpanStatusCode.ERROR, message: err.message });
-      span.end();
       return null;
+    } finally {
+      span.end();
     }
   });
-}
-
-/**
- * Embeds many texts, sequentially with a small delay between calls -
- * Gemini's free tier rate-limits embedding requests per minute, and a full
- * website's worth of chunks (see chunking in qdrant.service.ts) can easily
- * be 10-30 chunks. Batching in parallel would just trigger 429s; this trades
- * a few seconds of extra indexing latency (acceptable - indexing already
- * runs as a background job, see queue.service.ts) for reliability.
- */
-export async function embedTexts(texts: string[]): Promise<(number[] | null)[]> {
-  const results: (number[] | null)[] = [];
-  for (const text of texts) {
-    results.push(await embedText(text));
-  }
-  return results;
 }
 
 /**

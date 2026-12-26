@@ -1,7 +1,7 @@
 import { StateGraph, Annotation, START, END } from '@langchain/langgraph';
 import { trace, SpanStatusCode } from '@opentelemetry/api';
 import { resolveBrandDna } from './brandDna.service';
-import { qdrantService, QdrantSearchResult } from './qdrant.service';
+import { searchKnowledge, KnowledgeResult } from './knowledgeBase.service';
 import { recordNodeSpan } from './metrics.service';
 import { recordUsage } from './quota.service';
 import { callGroqText, GROQ_TEXT_MODELS } from './groq.service';
@@ -42,7 +42,7 @@ const ChatState = Annotation.Root({
   userId: Annotation<string>,
   question: Annotation<string>,
   history: Annotation<ChatMessage[]>,
-  retrievedChunks: Annotation<QdrantSearchResult[]>,
+  retrievedChunks: Annotation<KnowledgeResult[]>,
   resolvedBrandName: Annotation<string>,
   validDnaId: Annotation<string | null>,
   answer: Annotation<string>,
@@ -62,7 +62,7 @@ async function retrieveNode(state: ChatStateType): Promise<Partial<ChatStateType
       return { retrievedChunks: [], resolvedBrandName: '', validDnaId: null };
     }
 
-    const results = await qdrantService.searchKnowledge(validDnaId, state.question, undefined, 6);
+    const results = await searchKnowledge(validDnaId, state.question, 6);
     span.setAttribute('chat.chunks_retrieved', results.length);
     span.setStatus({ code: SpanStatusCode.OK });
     span.end();
@@ -164,8 +164,8 @@ export async function askBrandQuestion(
   // Rough token/usage estimate, consistent with the other generation
   // endpoints (see creative.service.ts's note on why this is a usage proxy,
   // not a real dollar cost, now that generation runs on Groq's free tier) -
-  // a real answer involves one Gemini embedding call (the question, still
-  // Gemini - see embedding.service.ts) plus one Groq chat-completion call
+  // a real answer involves one vectoriser call (the question - see
+  // embedding.service.ts) plus one Groq chat-completion call
   // (the answer), so this is charged even when the answer degrades to a
   // "not enough indexed knowledge" message, but not when there's no brand
   // to resolve at all (retrieve short-circuited before any API call).

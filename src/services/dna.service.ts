@@ -219,7 +219,7 @@ export async function runDnaScan(url: string, userId: string): Promise<DnaScanRe
       // crawl_agent.py's discover_pages_to_crawl) - grounds the website
       // Q&A chatbot in the whole site, not just this one page. Replace
       // (not append) on every rescan, same "stale content shouldn't
-      // linger" pattern the Qdrant re-indexing itself already uses.
+      // linger" pattern knowledge_chunks re-indexing already uses.
       // Non-fatal: the primary Brand DNA row above is already committed,
       // so a failure here shouldn't fail a scan the user is waiting on.
       const additionalPages: { url: string; markdown: string }[] = parsed.additional_pages || [];
@@ -257,7 +257,7 @@ export async function runDnaScan(url: string, userId: string): Promise<DnaScanRe
       }
 
       // Enqueue Knowledge Base indexing (spec Phase B) as a background job -
-      // chunking + embedding a whole site is several sequential Gemini
+      // chunking + embedding a whole site is many vectoriser
       // calls (see embedding.service.ts) and shouldn't block the scan
       // response. Non-fatal for the same reason as the project sync above.
       try {

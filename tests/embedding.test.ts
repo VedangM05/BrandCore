@@ -1,4 +1,6 @@
-import { chunkText, embedText, EMBEDDING_DIMENSIONS } from '../src/services/embedding.service';
+import * as http from 'http';
+import { AddressInfo } from 'net';
+import { chunkText, embedText } from '../src/services/embedding.service';
 
 describe('embedding.service', () => {
   describe('chunkText', () => {
@@ -43,31 +45,44 @@ describe('embedding.service', () => {
   });
 
   describe('embedText', () => {
-    it('returns a 768-dimension vector for real text (requires GEMINI_API_KEY)', async () => {
-      if (!process.env.GEMINI_API_KEY) {
-        console.warn('[embedding.test] Skipping - no GEMINI_API_KEY configured');
-        return;
+    const original = { VECTORIZER_URL: process.env.VECTORIZER_URL, VECTORIZER_TOKEN: process.env.VECTORIZER_TOKEN };
+    afterEach(() => {
+      for (const [key, value] of Object.entries(original)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
       }
-      const vector = await embedText('BrandCore is an AI brand intelligence and creative generation platform.');
-      expect(vector).not.toBeNull();
-      expect(vector).toHaveLength(EMBEDDING_DIMENSIONS);
-      expect(vector!.every((n) => typeof n === 'number')).toBe(true);
-    }, 20000);
-
-    it('returns null for empty text without calling the API', async () => {
-      const vector = await embedText('   ');
-      expect(vector).toBeNull();
     });
 
-    it('returns null (not throw) when GEMINI_API_KEY is unset', async () => {
-      const original = process.env.GEMINI_API_KEY;
-      delete process.env.GEMINI_API_KEY;
+    it('returns null for blank text or when no vectoriser is configured', async () => {
+      expect(await embedText('   ')).toBeNull();
+      delete process.env.VECTORIZER_URL;
+      expect(await embedText('some text')).toBeNull();
+    });
+
+    it('sends the text with the token, and returns null (not throw) when the call fails', async () => {
+      const seen: any[] = [];
+      let status = 200;
+      const server = http.createServer((req, res) => {
+        let body = '';
+        req.on('data', (d) => (body += d));
+        req.on('end', () => {
+          seen.push({ auth: req.headers.authorization, ...JSON.parse(body) });
+          res.writeHead(status, { 'Content-Type': 'application/json', Connection: 'close' });
+          res.end(JSON.stringify({ vector: [0.6, 0.8] }));
+        });
+      });
+      await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+      process.env.VECTORIZER_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      process.env.VECTORIZER_TOKEN = 'test-token';
       try {
-        const vector = await embedText('some text');
-        expect(vector).toBeNull();
+        expect(await embedText(' refund policy? ')).toEqual([0.6, 0.8]);
+        expect(seen).toEqual([{ auth: 'Bearer test-token', text: 'refund policy?' }]);
+        status = 500;
+        expect(await embedText('some page')).toBeNull();
       } finally {
-        if (original) process.env.GEMINI_API_KEY = original;
+        await new Promise((r) => server.close(r));
       }
+      expect(await embedText('server is gone')).toBeNull();
     });
   });
 });

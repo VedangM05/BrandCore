@@ -13,7 +13,7 @@ const lookup = dns.promises.lookup;
  * submit `http://169.254.169.254/latest/meta-data/...` (cloud instance
  * metadata, including IAM credentials on AWS), or an internal service URL
  * reachable only from the server's own network (e.g. this app's own
- * Qdrant/Redis/Postgres if this ever runs in a shared network namespace),
+ * Redis/Postgres if this ever runs in a shared network namespace),
  * and read the response back through the "scanned brand" UI. This was
  * confirmed as a real, reachable gap during this session's security
  * review - not a theoretical one.

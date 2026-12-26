@@ -46,3 +46,8 @@ AI_Brand_Intelligence_Platform.md
 # Python bytecode cache
 __pycache__/
 *.pyc
+
+# Model weights - see vectorizer/get_model.sh
+vectorizer/model/
+vectorizer/model-src/
+vectorizer/.venv/

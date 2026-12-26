@@ -1,0 +1,6 @@
+# Older versions crash at startup on ARM Lambda (it hides /sys/devices/system/cpu).
+onnxruntime==1.32.0; sys_platform == "linux"
+# Newest version with a build for local macOS.
+onnxruntime==1.23.2; sys_platform == "darwin"
+tokenizers==0.23.1
+numpy==2.4.6
