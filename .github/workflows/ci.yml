@@ -96,7 +96,8 @@ jobs:
         run: npx tsc --noEmit
 
       - name: Run tests
-        run: npm test
+        # github-actions reporter: shows each failing test on the run page.
+        run: npm test -- --reporters=default --reporters=github-actions
 
   build-and-publish:
     needs: test
