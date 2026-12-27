@@ -26,6 +26,10 @@ interface DisplayMessage extends ChatMessage {
  */
 const HISTORY_PAGE_SIZE = 20;
 
+/** Shows the model's **bold** as bold. ponytail: bold only, use a markdown library if answers need more. */
+const renderBold = (text: string) =>
+  text.split(/\*\*(.+?)\*\*/g).map((part, i) => (i % 2 ? <strong key={i}>{part}</strong> : part));
+
 export const BrandChatPanel: React.FC<BrandChatPanelProps> = ({ brandDnaId, brandName }) => {
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
   const [input, setInput] = useState('');
@@ -188,11 +192,11 @@ export const BrandChatPanel: React.FC<BrandChatPanelProps> = ({ brandDnaId, bran
         {messages.map((m) => (
           <div key={m.id} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
             <div
-              className={`max-w-[85%] rounded-lg px-3 py-2 text-sm leading-relaxed ${
+              className={`max-w-[85%] whitespace-pre-line rounded-lg px-3 py-2 text-sm leading-relaxed ${
                 m.role === 'user' ? 'bg-brand-text text-brand-bg' : 'bg-brand-sunken text-brand-text border border-brand-border'
               }`}
             >
-              {m.content}
+              {m.role === 'assistant' ? renderBold(m.content) : m.content}
               {m.role === 'assistant' && m.grounded === false && (
                 <p className="text-[10px] mt-1 opacity-70">Not grounded in indexed content.</p>
               )}

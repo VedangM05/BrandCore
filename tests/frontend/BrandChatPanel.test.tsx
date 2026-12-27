@@ -50,6 +50,14 @@ describe('BrandChatPanel', () => {
     await waitFor(() => expect(screen.queryByTestId('chat-indexing-indicator')).not.toBeInTheDocument());
   });
 
+  it('shows **bold** in answers as bold text', async () => {
+    global.fetch = mockFetchRouter({ history: [{ role: 'assistant', content: 'Sections:\n- **Blogs** and **About Us**' }] });
+    render(<BrandChatPanel brandDnaId="dna-1" brandName="Acme Co" />);
+
+    expect((await screen.findByText('Blogs')).tagName).toBe('STRONG');
+    expect(screen.getByTestId('chat-message-list')).not.toHaveTextContent('**');
+  });
+
   it('restores prior conversation turns from history on mount', async () => {
     global.fetch = mockFetchRouter({
       ready: true,
