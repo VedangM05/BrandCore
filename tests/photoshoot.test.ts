@@ -44,6 +44,12 @@ async function enqueueAndProcess(
   if (pollRes.body.status === 'failed') {
     return { status: 500, body: { success: false, error: pollRes.body.error } };
   }
+  
+  // Every image must be linked to the job that made it.
+  const { asset, slides } = pollRes.body.result;
+  const ids = (slides ? slides.map((s: any) => s.asset) : [asset]).map((a: any) => a.id).sort();
+  const linked = await query('SELECT id FROM assets WHERE job_id = $1 ORDER BY id', [jobId]);
+  expect(linked.rows.map((r) => r.id)).toEqual(ids);
   return { status: 200, body: { success: true, ...pollRes.body.result } };
 }
 

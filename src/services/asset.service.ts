@@ -3,7 +3,7 @@ import { query } from '../db';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Readable } from 'stream';
-import { isCloudinaryConfigured, isTrustedRemoteAssetUrl, saveImageBuffer } from './storage.service';
+import { isTrustedRemoteAssetUrl, saveImageBuffer } from './storage.service';
 
 const tracer = trace.getTracer('brandcore-asset-service');
 
@@ -17,12 +17,9 @@ const UPLOADS_ROOT = path.resolve(process.cwd(), 'uploads');
 
 /**
  * Throws a 404 (never 403 - see the callers' own docstrings on why) unless
- * `filePath` resolves inside UPLOADS_ROOT. Shared by both getAssetStream
- * (read) and updateAsset (write) below - both were independently
- * exploitable arbitrary-file read/write vulnerabilities before this
- * existed, via the same root cause (see getAssetStream's docstring), so
- * this is enforced once and reused rather than duplicated per call site
- * where it could drift or get missed on a future write path.
+ * `filePath` resolves inside UPLOADS_ROOT. Without it, getAssetStream was an
+ * exploitable arbitrary-file read (see its docstring). updateAsset doesn't
+ * need it: it only ever writes to a new, server-named file.
  */
 function assertPathWithinUploads(filePath: string): string {
   const resolved = path.resolve(filePath);
@@ -199,16 +196,17 @@ export async function getAssetById(id: string): Promise<AssetRecord | null> {
 }
 
 /**
- * Inserts asset record into database.
+ * Inserts asset record into database. `jobId` is the generation job that made
+ * it, if any.
  */
-export async function createAsset(asset: Omit<AssetRecord, 'id' | 'createdAt'>): Promise<AssetRecord> {
+export async function createAsset(asset: Omit<AssetRecord, 'id' | 'createdAt'>, jobId?: string): Promise<AssetRecord> {
   return tracer.startActiveSpan('db_asset_insert', async (span) => {
     span.setAttribute('asset.name', asset.name);
     span.setAttribute('asset.type', asset.type);
 
-    // Reject at creation time, not just at read/write time (getAssetStream/
-    // updateAsset) - every legitimate caller (photoshoot.service.ts, via
-    // storage.service.ts) already only ever passes a path under its own
+    // Reject at creation time, not just at read time (getAssetStream) -
+    // every legitimate caller (photoshoot.service.ts, via storage.service.ts)
+    // already only ever passes a path under its own
     // UPLOADS_DIR or a Cloudinary secure_url, so this is a no-op for real
     // usage and only blocks the exploit path (POST /api/assets accepts
     // `filePath` directly from the request body - see getAssetStream's
@@ -219,8 +217,8 @@ export async function createAsset(asset: Omit<AssetRecord, 'id' | 'createdAt'>):
 
     const res = await query(
       `INSERT INTO assets
-       (user_id, brand_dna_id, campaign_id, name, type, file_path, mime_type, file_size, tags, meta_data)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       (user_id, brand_dna_id, campaign_id, name, type, file_path, mime_type, file_size, tags, meta_data, job_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
        RETURNING id, created_at`,
       [
         asset.userId,
@@ -232,7 +230,8 @@ export async function createAsset(asset: Omit<AssetRecord, 'id' | 'createdAt'>):
         asset.mimeType,
         asset.fileSize,
         asset.tags,
-        JSON.stringify(asset.metaData)
+        JSON.stringify(asset.metaData),
+        jobId || null
       ]
     );
 
@@ -257,10 +256,10 @@ export interface UpdateAssetInput {
 }
 
 /**
- * Updates an existing asset in place: overwrites the file on disk at its
- * existing file_path (keeping the same asset id/URL) when new image bytes
- * are supplied, and shallow-merges metaData into the existing JSONB column
- * (e.g. editor layer state) rather than replacing it outright.
+ * Updates an existing asset, keeping the same id. New image bytes are saved
+ * as a new file and the version they replace is recorded in asset_versions.
+ * metaData is shallow-merged into the existing JSONB column (e.g. editor
+ * layer state) rather than replacing it outright.
  *
  * Ownership is enforced by the caller (asset.controller.ts fetches and
  * compares userId before calling this) rather than here, so this function
@@ -277,42 +276,28 @@ export async function updateAsset(id: string, input: UpdateAssetInput): Promise<
       return null;
     }
 
-    let filePath = existing.filePath;
-    if (input.fileBuffer) {
-      if (isCloudinaryConfigured()) {
-        // Cloudinary has no "overwrite this exact object" primitive the way
-        // local disk did - upload as a new object and repoint file_path at
-        // it instead. Same asset row/id throughout, so every caller keyed
-        // on the id (not the file_path value itself) sees a seamless
-        // update; the old Cloudinary object is simply orphaned (not worth
-        // adding a delete call for - this app has no storage-quota
-        // pressure at its current scale).
-        filePath = await saveImageBuffer(input.fileBuffer, 'jpg');
-      } else {
-        // Same UPLOADS_ROOT confinement as getAssetStream (read) - without
-        // this, an asset created via the unvalidated POST /api/assets
-        // `filePath` field (see getAssetStream's docstring) could point
-        // anywhere on disk, and this write would overwrite it with
-        // attacker-controlled bytes - an arbitrary file *write*, not just a
-        // read, since PUT /api/assets/:id lets any owner supply new image
-        // bytes for their own asset.
-        const targetPath = assertPathWithinUploads(existing.filePath);
-        fs.writeFileSync(targetPath, input.fileBuffer);
-      }
-    }
+    // Always a new file, never an overwrite, so the previous version survives.
+    const filePath = input.fileBuffer ? await saveImageBuffer(input.fileBuffer, 'jpg') : null;
 
-    const fileSize = input.fileBuffer ? input.fileBuffer.length : existing.fileSize;
-    const mimeType = input.mimeType || existing.mimeType;
-
+    // One statement, so the old version is recorded if and only if it's
+    // replaced. FOR UPDATE makes simultaneous edits each record the version
+    // they actually replaced.
     const res = await query(
-      `UPDATE assets
-       SET mime_type = $1,
-           file_size = $2,
-           file_path = $3,
-           meta_data = COALESCE(meta_data, '{}'::jsonb) || $4::jsonb
-       WHERE id = $5
-       RETURNING id, user_id, brand_dna_id, campaign_id, name, type, file_path, mime_type, file_size, tags, meta_data, created_at`,
-      [mimeType, fileSize, filePath, JSON.stringify(input.metaData || {}), id]
+      `WITH old AS (
+         SELECT id, file_path, mime_type, file_size, meta_data FROM assets WHERE id = $5 FOR UPDATE
+       ), saved AS (
+         INSERT INTO asset_versions (asset_id, file_path, mime_type, file_size, meta_data)
+         SELECT id, file_path, mime_type, file_size, meta_data FROM old WHERE $3::text IS NOT NULL
+       )
+       UPDATE assets a
+       SET mime_type = COALESCE($1, old.mime_type),
+           file_size = COALESCE($2, old.file_size),
+           file_path = COALESCE($3::text, old.file_path),
+           meta_data = COALESCE(old.meta_data, '{}'::jsonb) || $4::jsonb
+       FROM old
+       WHERE a.id = old.id
+       RETURNING a.id, a.user_id, a.brand_dna_id, a.campaign_id, a.name, a.type, a.file_path, a.mime_type, a.file_size, a.tags, a.meta_data, a.created_at`,
+      [input.mimeType || null, input.fileBuffer?.length ?? null, filePath, JSON.stringify(input.metaData || {}), id]
     );
 
     if (res.rows.length === 0) {

@@ -25,16 +25,16 @@ export async function runJob(job: GenerationJob): Promise<Record<string, any>> {
   switch (job.type) {
     case 'photoshoot_image': {
       const { brandDnaId, scenePrompt, style, aspect } = job.payload;
-      const result = await generatePhotoshootImage(brandDnaId, scenePrompt, style, aspect, userId);
+      const result = await generatePhotoshootImage(brandDnaId, scenePrompt, style, aspect, userId, job.id);
       return { asset: result.asset, prompt: result.prompt, brandDnaId: result.brandDnaId };
     }
     case 'photoshoot_post': {
       const { brandDnaId, prompt, channel, aspect } = job.payload;
-      return await generateCampaignPost(brandDnaId, prompt, channel, aspect, userId);
+      return await generateCampaignPost(brandDnaId, prompt, channel, aspect, userId, job.id);
     }
     case 'photoshoot_carousel': {
       const { brandDnaId, prompt, slideCount, aspect } = job.payload;
-      return await generateCarousel(brandDnaId, prompt, slideCount, aspect, userId);
+      return await generateCarousel(brandDnaId, prompt, slideCount, aspect, userId, job.id);
     }
     default:
       throw new Error(`Unknown generation job type: ${job.type}`);

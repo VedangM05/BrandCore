@@ -196,9 +196,9 @@ describe('Asset Library & History Module Integration Tests', () => {
     const ONE_PX_PNG_DATA_URL =
       'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 
-    it('overwrites the asset content and merges metaData, keeping the same id', async () => {
+    it('replaces the image, merges metaData and records the old version, keeping the same id', async () => {
       const id = sampleAssetIds[0];
-      const before = await query('SELECT file_path, file_size FROM assets WHERE id = $1', [id]);
+      const before = await query('SELECT file_path, mime_type, file_size, meta_data FROM assets WHERE id = $1', [id]);
 
       const res = await request(app)
         .put(`/api/assets/${id}`)
@@ -213,19 +213,42 @@ describe('Asset Library & History Module Integration Tests', () => {
       const after = await query('SELECT file_path, file_size, meta_data FROM assets WHERE id = $1', [id]);
       expect(after.rows[0].file_size).not.toBe(before.rows[0].file_size);
 
+      expect(after.rows[0].file_path).not.toBe(before.rows[0].file_path);
       if (process.env.CLOUDINARY_URL) {
-        // Cloudinary has no "overwrite this exact object" primitive the way
-        // local disk does - storage.service.ts uploads a new object and
-        // repoints file_path at it instead. Same asset id throughout is
-        // what actually matters (every caller keys on the id, not the raw
-        // file_path value), asserted above already.
-        expect(after.rows[0].file_path).not.toBe(before.rows[0].file_path);
         expect(after.rows[0].file_path).toMatch(/^https:\/\/res\.cloudinary\.com\//);
       } else {
-        expect(after.rows[0].file_path).toBe(before.rows[0].file_path); // same path/id, overwritten in place
-        const onDisk = fs.readFileSync(after.rows[0].file_path);
-        expect(onDisk.length).toBe(after.rows[0].file_size);
+        expect(fs.readFileSync(after.rows[0].file_path).length).toBe(after.rows[0].file_size);
+        fs.unlinkSync(after.rows[0].file_path);
       }
+
+      const versions = await query('SELECT file_path, mime_type, file_size, meta_data FROM asset_versions WHERE asset_id = $1', [id]);
+      expect(versions.rows).toEqual(before.rows);
+      expect(fs.readFileSync(before.rows[0].file_path).toString()).toBe('FAKE_IMAGE_DATA_CONTENT_0'); // old file untouched
+    });
+
+    it('records no version when only metaData changes', async () => {
+      const id = sampleAssetIds[1];
+      const before = await query('SELECT file_path, mime_type, file_size FROM assets WHERE id = $1', [id]);
+      const res = await request(app).put(`/api/assets/${id}`).set('Authorization', authHeader).send({ metaData: { note: 'x' } });
+      expect(res.status).toBe(200);
+      expect(res.body.asset.metaData).toEqual({ width: 1920, height: 1080, note: 'x' });
+      expect((await query('SELECT file_path, mime_type, file_size FROM assets WHERE id = $1', [id])).rows).toEqual(before.rows);
+      expect((await query('SELECT 1 FROM asset_versions WHERE asset_id = $1', [id])).rows).toHaveLength(0);
+    });
+
+    it('records every replaced version when edits arrive at the same time', async () => {
+      const id = sampleAssetIds[2];
+      const original = (await query('SELECT file_path FROM assets WHERE id = $1', [id])).rows[0].file_path;
+      const edits = await Promise.all(
+        Array.from({ length: 5 }, () =>
+          request(app).put(`/api/assets/${id}`).set('Authorization', authHeader).send({ imageDataUrl: ONE_PX_PNG_DATA_URL })
+        )
+      );
+      const saved = edits.map((r) => r.body.asset.filePath);
+      const current = (await query('SELECT file_path FROM assets WHERE id = $1', [id])).rows[0].file_path;
+      const old = (await query('SELECT file_path FROM asset_versions WHERE asset_id = $1', [id])).rows.map((r) => r.file_path);
+      expect([...old, current].sort()).toEqual([original, ...saved].sort());
+      if (!process.env.CLOUDINARY_URL) saved.forEach((f) => fs.unlinkSync(f));
     });
 
     it('returns 404 for an unknown asset id', async () => {
@@ -334,8 +357,8 @@ describe('Asset Library & History Module Integration Tests', () => {
 
     it('returns 404 (not the asset) when a different user fetches, updates, or downloads someone else\'s asset', async () => {
       const otherAuthHeader = await getTestAuthHeader('admin@brandcore.com', 'password123');
-      // Index 50, not 0 - Scenario 5 above already overwrites sampleAssetIds[0]'s
-      // file in place, which would make the file_size assertion below flaky
+      // Index 50, not 0 - Scenario 5 above already replaces sampleAssetIds[0]'s
+      // file, which would make the file_size assertion below flaky
       // depending on test execution order.
       const id = sampleAssetIds[50];
 

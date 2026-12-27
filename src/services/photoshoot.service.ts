@@ -211,7 +211,8 @@ export async function generatePhotoshootImage(
   scenePrompt: string,
   style: string,
   aspect: string | undefined,
-  userId: string
+  userId: string,
+  jobId?: string
 ): Promise<PhotoshootImageResult> {
   return tracer.startActiveSpan('generatePhotoshootImage', async (span: Span) => {
     try {
@@ -244,7 +245,7 @@ export async function generatePhotoshootImage(
         fileSize: normalized.length,
         tags: ['photoshoot', style.toLowerCase().replace(/\s+/g, '-')],
         metaData: { style, scenePrompt, provider: generated.provider, model: generated.model, qaScore: qa.score, qaFeedback: qa.feedback },
-      });
+      }, jobId);
 
       span.setAttribute('photoshoot.qa_score', qa.score);
       span.setStatus({ code: SpanStatusCode.OK });
@@ -284,7 +285,8 @@ export async function generateCampaignPost(
   prompt: string,
   channel: string | undefined,
   aspect: string | undefined,
-  userId: string
+  userId: string,
+  jobId?: string
 ): Promise<CampaignPostResult> {
   return tracer.startActiveSpan('generateCampaignPost', async (span: Span) => {
     try {
@@ -357,7 +359,7 @@ export async function generateCampaignPost(
           qaScore: qa.score,
           qaFeedback: qa.feedback,
         },
-      });
+      }, jobId);
 
       span.setAttribute('photoshoot.qa_score', qa.score);
       span.setStatus({ code: SpanStatusCode.OK });
@@ -416,7 +418,8 @@ export async function generateCarousel(
   prompt: string,
   slideCount: number | undefined,
   aspect: string | undefined,
-  userId: string
+  userId: string,
+  jobId?: string
 ): Promise<CarouselResult> {
   return tracer.startActiveSpan('generateCarousel', async (span: Span) => {
     try {
@@ -486,7 +489,7 @@ export async function generateCarousel(
             qaScore: qa.score,
             qaFeedback: qa.feedback,
           },
-        });
+        }, jobId);
 
         slides.push({
           slideIndex: i,

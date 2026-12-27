@@ -340,4 +340,21 @@ CREATE INDEX IF NOT EXISTS idx_generation_jobs_status ON generation_jobs(status)
 CREATE INDEX IF NOT EXISTS idx_generation_jobs_user ON generation_jobs(user_id);
 ALTER TABLE generation_jobs ENABLE ROW LEVEL SECURITY;
 
+-- Asset tracking. job_id: the generation job that made the image (NULL for
+-- images made before this existed, or not made by a job).
+ALTER TABLE assets ADD COLUMN IF NOT EXISTS job_id UUID REFERENCES generation_jobs(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_assets_job ON assets(job_id);
 
+-- What an asset looked like before each image edit. The current version stays
+-- in assets; updateAsset (asset.service.ts) copies it here as it replaces it.
+CREATE TABLE IF NOT EXISTS asset_versions (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    asset_id UUID NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    file_path VARCHAR(1024) NOT NULL,
+    mime_type VARCHAR(100) NOT NULL,
+    file_size INTEGER NOT NULL,
+    meta_data JSONB,
+    replaced_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_asset_versions_asset ON asset_versions(asset_id, replaced_at);
+ALTER TABLE asset_versions ENABLE ROW LEVEL SECURITY;

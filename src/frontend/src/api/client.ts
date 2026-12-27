@@ -163,7 +163,7 @@ function blobToDataUrl(blob: Blob): Promise<string> {
 
 /**
  * Persists an edited image (from AssetEditor) back onto an existing asset,
- * overwriting its file in place and merging editor state into its metadata.
+ * replacing its image and merging editor state into its metadata.
  */
 export async function saveAssetEdit(
   assetId: string,
