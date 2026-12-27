@@ -1,29 +1,6 @@
-import * as http from 'http';
-import { AddressInfo } from 'net';
+import { generateImage } from '../src/services/image.service';
 
-it('waits as long as the image provider asks when its free limit is hit', async () => {
-  let calls = 0;
-  const server = http.createServer((_req, res) => {
-    calls++;
-    if (calls === 1) res.writeHead(402, { 'Retry-After': '3', Connection: 'close' }).end('{}');
-    else res.writeHead(200, { 'Content-Type': 'image/jpeg', Connection: 'close' }).end('image');
-  });
-  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-  process.env.POLLINATIONS_BASE_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  try {
-    const { generateImage } = await import('../src/services/image.service'); // reads the URL when loaded
-    const start = Date.now();
-    expect((await generateImage({ prompt: 'x' })).buffer.toString()).toBe('image');
-    expect(calls).toBe(2);
-    expect(Date.now() - start).toBeGreaterThanOrEqual(3000);
-  } finally {
-    delete process.env.POLLINATIONS_BASE_URL;
-    await new Promise((r) => server.close(r));
-  }
-}, 15000);
-
-describe('with Cloudflare set up', () => {
-  const load = () => import('../src/services/image.service');
+describe('generateImage', () => {
   let fetchMock: jest.SpyInstance;
   beforeEach(() => {
     Object.assign(process.env, { CLOUDFLARE_ACCOUNT_ID: 'acc', CLOUDFLARE_API_TOKEN: 'tok' });
@@ -36,9 +13,9 @@ describe('with Cloudflare set up', () => {
   });
   const cloudflare = (status: number, body: any) => new Response(JSON.stringify(body), { status });
 
-  it('uses Cloudflare and never calls Pollinations', async () => {
+  it('makes the image with Cloudflare', async () => {
     fetchMock.mockResolvedValueOnce(cloudflare(200, { result: { image: Buffer.from('real').toString('base64') } }));
-    const image = await (await load()).generateImage({ prompt: 'a team', width: 1080, height: 1920, seed: 7 });
+    const image = await generateImage({ prompt: 'a team', width: 1080, height: 1920, seed: 7 });
     expect(image).toMatchObject({ provider: 'cloudflare', mimeType: 'image/jpeg' });
     expect(image.buffer.toString()).toBe('real');
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -48,11 +25,21 @@ describe('with Cloudflare set up', () => {
     expect(Object.fromEntries(init.body)).toEqual({ prompt: 'a team', width: '1080', height: '1920', seed: '7' });
   });
 
-  it.each([[429, 2], [500, 3]])('falls back to Pollinations when Cloudflare answers %i', async (status, calls) => {
-    fetchMock.mockImplementation(async (url: any) =>
-      String(url).includes('cloudflare') ? cloudflare(status, { errors: [{ message: 'no' }] }) : new Response('backup', { status: 200 })
-    );
-    expect(await (await load()).generateImage({ prompt: 'x' })).toMatchObject({ provider: 'pollinations', model: 'sana' });
-    expect(fetchMock).toHaveBeenCalledTimes(calls); // a daily limit isn't retried, a server error is once
+  it('tries another seed when the content filter blocks a picture', async () => {
+    fetchMock
+      .mockResolvedValueOnce(cloudflare(400, { errors: [{ message: 'Your output has been flagged' }] }))
+      .mockResolvedValueOnce(cloudflare(200, { result: { image: 'cmVhbA==' } }));
+    await generateImage({ prompt: 'x', seed: 7 });
+    expect(fetchMock.mock.calls.map(([, init]) => init.body.get('seed'))).toEqual(['7', '8']);
+  });
+
+  it.each([
+    ['the daily limit', 429, 3036, 1, 'free image limit'],
+    ['a rejected key', 401, 10000, 1, 'not set up correctly'],
+    ['a server error', 500, 1, 3, 'could not be generated'],
+  ])('fails with a clear message on %s', async (_name, status, code, calls, message) => {
+    fetchMock.mockImplementation(async () => cloudflare(status, { errors: [{ code, message: 'no' }] }));
+    await expect(generateImage({ prompt: 'x' })).rejects.toThrow(message);
+    expect(fetchMock).toHaveBeenCalledTimes(calls);
   });
 });

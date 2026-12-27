@@ -385,7 +385,7 @@ async function callGeminiVisionJSON<T>(
  * Brand QA for a *generated image*, not text. Unlike runQaCheckerNode (which
  * only ever judges the copywriter's text output), image generation
  * previously had no QA step at all anywhere in photoshoot.service.ts - a
- * garbled/malformed Pollinations render shipped straight to the user with no
+ * garbled/malformed render shipped straight to the user with no
  * check. Uses Gemini's vision input (see callGeminiVisionJSON above for why
  * this stayed on Gemini rather than moving to Groq with everything else) to
  * judge the actual pixels against the brand's colors/tone.
@@ -403,7 +403,7 @@ export async function runImageBrandQaNode(imageBuffer: Buffer, brandDna: any, mi
     const tone = brandDna.tone || 'Professional & Engaging';
 
     const prompt = `You are a brand QA reviewer for "${brandName}" (tone of voice: ${tone}; brand colors: ${colors.join(', ') || 'none specified'}).
-Judge whether the attached generated commercial photography image is usable. Reject only for real defects: garbled/mangled text, letters, or logos accidentally rendered into the scene; disfigured or anatomically wrong subjects; broken or nonsensical objects; or a scene whose mood actively clashes with the brand's tone. Ignore the small "pollinations.ai" watermark in the bottom-right corner: every image from the free provider has it, so it says nothing about this one. Do not reject an image just for being generic or unremarkable if it is otherwise competently rendered and text-free.
+Judge whether the attached generated commercial photography image is usable. Reject only for real defects: garbled/mangled text, letters, or logos accidentally rendered into the scene; disfigured or anatomically wrong subjects; broken or nonsensical objects; or a scene whose mood actively clashes with the brand's tone. Do not reject an image just for being generic or unremarkable if it is otherwise competently rendered and text-free.
 First list any lettering or logos on walls, signs, products, clothing or devices, checking the background and edges too (what is shown on a screen doesn't count). If there are any, the score is 50 or less.
 Respond ONLY with valid JSON, no markdown, no code fences, fields in this order: {"lettering": "<what you found, or empty>", "score": <0-100 integer>, "feedback": "<one sentence>"}`;
 

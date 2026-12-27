@@ -44,11 +44,10 @@ function resolveGenerationDimensions(
 const NO_TEXT_DIRECTIVE = 'no text, letters, signage, or logos in the image';
 
 // An image that fails Brand QA gets one more try, and the better of the two is
-// kept. Images that pass cost nothing extra; a retry can take about a minute
-// (the free provider allows one image per 45s).
+// kept. Images that pass cost nothing extra.
 const MAX_IMAGE_ATTEMPTS = 2;
-// The website stops waiting after 10 minutes, and a 6-slide carousel already
-// takes about 5, so only this many slides per carousel get a second try.
+// Second tries use up the free daily images too, so only this many slides per
+// carousel get one.
 const MAX_CAROUSEL_RETRIES = 2;
 
 interface ImageAttempt {
@@ -75,8 +74,7 @@ function significantWords(text: string): Set<string> {
 /**
  * Best-effort keyword overlap between the requested scene and a candidate
  * site image's alt text - deliberately a cheap heuristic, not semantic/
- * vision matching (Pollinations has no image-to-image capability, and
- * running every request through Gemini vision just to pick a candidate
+ * vision matching (running every request through Gemini vision just to pick a candidate
  * would add real latency/cost for a "nice to have" match). Requires at
  * least 2 shared significant words (or 1 when the alt text itself is very
  * short) so a single generic overlap like "product" doesn't misfire on
@@ -108,7 +106,7 @@ export function findMatchingSiteImage(matchText: string, siteImages: SiteImage[]
 /**
  * Generates an image and runs it through Brand QA (runImageBrandQaNode).
  * Previously photoshoot.service.ts had no QA step at all - a garbled or
- * off-brand Pollinations render shipped straight to the asset library with
+ * off-brand render shipped straight to the asset library with
  * no check, unlike the text pipeline's bounded-retry-plus-best-of-N in
  * creative.service.ts. This mirrors that same pattern for images: try up to
  * `maxAttempts` times, return as soon as one passes, and fall back to

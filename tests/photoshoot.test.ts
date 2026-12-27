@@ -66,9 +66,22 @@ function expectAssetFileExists(filePath: string, generatedFilePaths: string[]): 
   }
 }
 
-// These tests hit the real (free, no-key) Pollinations/FLUX image provider over
-// the network, so they're inherently slower than the rest of the suite and are
-// given generous per-test timeouts. Keep slide/image counts small to stay fast.
+// With a Cloudflare key these tests make real images, so they're slower than the
+// rest of the suite and get generous timeouts; keep slide/image counts small.
+// Without one (GitHub CI), a plain picture stands in for the generated image.
+jest.mock('../src/services/image.service', () => {
+  const real = jest.requireActual('../src/services/image.service');
+  return {
+    ...real,
+    generateImage: async (options: any) => {
+      if (process.env.CLOUDFLARE_API_TOKEN) return real.generateImage(options);
+      const { width, height, prompt } = options;
+      const buffer = await require('sharp')({ create: { width, height, channels: 3, background: '#8a4b2f' } }).jpeg().toBuffer();
+      return { buffer, mimeType: 'image/jpeg', provider: 'test', model: 'test', prompt, width, height };
+    },
+  };
+});
+
 describe('AI Photoshoot Integration Tests', () => {
   let brandDnaId: string;
   let authHeader: string;
