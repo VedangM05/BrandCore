@@ -213,7 +213,7 @@ REQUEST: ${request}
 ${styleHint ? `PHOTO STYLE: ${styleHint}. If the company sells software or a service, "product" means people using it, not an object on a pedestal.\n` : ''}${feedback ? `FIX FROM LAST ATTEMPT: ${feedback}\n` : ''}
 RULES
 - If the request already describes a scene, keep every detail of it and add no new people or objects.
-- If it only names a goal (a poster, a launch, hiring), show the one moment that communicates it at a glance, set in this company's own field. For software or services, or a goal about people, make two or three people doing one clear physical action the main subject (hiring: a new colleague welcomed with a handshake at the company's kind of workplace); for physical goods, the real product in use or beside what it is made from.
+- If it only names a goal (a poster, a launch, hiring), show the one moment that communicates it at a glance, set in this company's own field. For software or services, or a goal about people, make one to three people doing something natural the main subject, at the company's kind of workplace rather than against a plain backdrop (hiring: a new colleague being welcomed by the team); for physical goods, the real product in use or beside what it is made from.
 - Show the subject itself. Never show a poster, banner, billboard, screen close-up, logo or anything else that carries writing; screens may only glow or show simple abstract shapes.
 - Work the brand colors in as plain color words on real objects or light, never as hex codes.
 - Do not mention the company name. Physical, visible things only: no slogans or abstract ideas.
@@ -355,7 +355,11 @@ async function callGeminiVisionJSON<T>(
         }
       );
       clearTimeout(timeout);
-      if (!response.ok) continue;
+      if (!response.ok) {
+        const body: any = await response.json().catch(() => null);
+        console.warn(`[Gemini API] ${logLabel} - ${model} returned HTTP ${response.status}: ${body?.error?.message || 'no details'}`);
+        continue;
+      }
 
       const data = await response.json();
       const rawText = data?.candidates?.[0]?.content?.parts?.find((p: any) => p.text)?.text;
@@ -399,8 +403,9 @@ export async function runImageBrandQaNode(imageBuffer: Buffer, brandDna: any, mi
     const tone = brandDna.tone || 'Professional & Engaging';
 
     const prompt = `You are a brand QA reviewer for "${brandName}" (tone of voice: ${tone}; brand colors: ${colors.join(', ') || 'none specified'}).
-Judge whether the attached generated commercial photography image is usable. Reject only for real defects: garbled/mangled text, letters, or logos accidentally rendered into the scene; disfigured or anatomically wrong subjects; broken or nonsensical objects; or a scene whose mood actively clashes with the brand's tone. Do not reject an image just for being generic or unremarkable if it is otherwise competently rendered and text-free.
-Respond ONLY with valid JSON, no markdown, no code fences: {"score": <0-100 integer>, "feedback": "<one sentence>"}`;
+Judge whether the attached generated commercial photography image is usable. Reject only for real defects: garbled/mangled text, letters, or logos accidentally rendered into the scene; disfigured or anatomically wrong subjects; broken or nonsensical objects; or a scene whose mood actively clashes with the brand's tone. Ignore the small "pollinations.ai" watermark in the bottom-right corner: every image from the free provider has it, so it says nothing about this one. Do not reject an image just for being generic or unremarkable if it is otherwise competently rendered and text-free.
+First list any lettering or logos on walls, signs, products, clothing or devices, checking the background and edges too (what is shown on a screen doesn't count). If there are any, the score is 50 or less.
+Respond ONLY with valid JSON, no markdown, no code fences, fields in this order: {"lettering": "<what you found, or empty>", "score": <0-100 integer>, "feedback": "<one sentence>"}`;
 
     const result = await callGeminiVisionJSON<ImageQaResult>(
       prompt,
@@ -528,7 +533,7 @@ export interface CopyArtResult {
  * pair, used by both executeCreativePipeline (below) and every
  * photoshoot.service.ts flow (single image, campaign post, carousel) - the
  * one LLM-backed step all of them share. Image generation itself
- * deliberately isn't cached here: it runs on the free Pollinations provider
+ * deliberately isn't cached here: it runs on free providers (image.service.ts)
  * (not the metered Imagen path the spec assumed - see HANDOFF.md §2), so
  * there's no cost to save, and re-generating gives each request visual
  * variety instead of returning a stale identical image.

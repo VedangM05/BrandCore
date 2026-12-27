@@ -8,7 +8,7 @@ BrandCore is an enterprise-grade AI-powered brand intelligence, creative campaig
 
 - **Backend Framework**: Node.js, Express, TypeScript
 - **Database & Storage**: PostgreSQL on Supabase with pgvector (Relational Metadata, GIN Indexing & Vector Search), Cloudinary / Local Filesystem (Asset Storage)
-- **AI & Agent Orchestration**: Groq API (open-weight models) for copy/QA/chat, Gemini API for image brand checks, Pollinations (FLUX) for images, our own bge-m3 vectoriser for website Q&A search, Zod Schema Validation, LangGraph Multi-Agent Parallel Workflow
+- **AI & Agent Orchestration**: Groq API (open-weight models) for copy/QA/chat, Gemini API for image brand checks, FLUX.2 on Cloudflare Workers AI for images (Pollinations as backup), our own bge-m3 vectoriser for website Q&A search, Zod Schema Validation, LangGraph Multi-Agent Parallel Workflow
 - **Queueing & Async Jobs**: BullMQ, Redis (`ioredis`), Event-driven Lifecycle Monitoring
 - **Caching & Cost Control**: Dual-layer Cache (Exact Redis + Cosine Semantic Similarity Vector Engine $\ge 0.85$), Hard Tier Quota Enforcement Middleware (`free`, `pro`, `enterprise`)
 - **Frontend Architecture**: React (v18), React Router (v6), Tailwind CSS, Vite, Glassmorphism UI
@@ -48,7 +48,7 @@ BrandCore is an enterprise-grade AI-powered brand intelligence, creative campaig
 │   │   ├── embedding.service.ts      # Client for the vectoriser service
 │   │   ├── knowledgeBase.service.ts  # Website Q&A indexing & search (pgvector, keyword fallback)
 │   │   ├── generationJob.service.ts  # Image job records & starting the worker
-│   │   ├── image.service.ts          # Pollinations image generation
+│   │   ├── image.service.ts          # Cloudflare image generation, Pollinations backup
 │   │   ├── asset.service.ts          # Multi-attribute GIN filtering & file streaming
 │   │   ├── metrics.service.ts        # Prometheus metrics registry & Grafana dashboard
 │   │   ├── queue.service.ts          # BullMQ lifecycle hooks & W3C trace context propagation
@@ -169,7 +169,7 @@ Each Lambda function has a URL protected by a bearer token. Set these in Vercel:
 - **Image worker keys**: `bash worker/push-env.sh` copies the settings it needs from `.env`.
 - **Crawler**: on Lambda, set `CRAWLER_BROWSER_ARGS="--single-process --no-zygote"`.
 - **Database changes**: apply `src/db/schema.sql` changes to the live database yourself before deploying; nothing does it automatically.
-- **Image speed**: Pollinations' free tier allows one image every 45 seconds, and the app waits when it reaches that limit. An optional `POLLINATIONS_TOKEN` is supported.
+- **Images**: set `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` for realistic images (free for about 95 square images a day). Without them, or after the daily limit, the app uses Pollinations, which allows one image every 45 seconds and adds a watermark.
 
 ---
 

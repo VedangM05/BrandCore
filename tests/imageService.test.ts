@@ -21,3 +21,38 @@ it('waits as long as the image provider asks when its free limit is hit', async 
     await new Promise((r) => server.close(r));
   }
 }, 15000);
+
+describe('with Cloudflare set up', () => {
+  const load = () => import('../src/services/image.service');
+  let fetchMock: jest.SpyInstance;
+  beforeEach(() => {
+    Object.assign(process.env, { CLOUDFLARE_ACCOUNT_ID: 'acc', CLOUDFLARE_API_TOKEN: 'tok' });
+    fetchMock = jest.spyOn(global, 'fetch');
+  });
+  afterEach(() => {
+    delete process.env.CLOUDFLARE_ACCOUNT_ID;
+    delete process.env.CLOUDFLARE_API_TOKEN;
+    fetchMock.mockRestore();
+  });
+  const cloudflare = (status: number, body: any) => new Response(JSON.stringify(body), { status });
+
+  it('uses Cloudflare and never calls Pollinations', async () => {
+    fetchMock.mockResolvedValueOnce(cloudflare(200, { result: { image: Buffer.from('real').toString('base64') } }));
+    const image = await (await load()).generateImage({ prompt: 'a team', width: 1080, height: 1920, seed: 7 });
+    expect(image).toMatchObject({ provider: 'cloudflare', mimeType: 'image/jpeg' });
+    expect(image.buffer.toString()).toBe('real');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toContain('/accounts/acc/ai/run/@cf/black-forest-labs/flux-2-klein-4b');
+    expect(init.headers.Authorization).toBe('Bearer tok');
+    expect(Object.fromEntries(init.body)).toEqual({ prompt: 'a team', width: '1080', height: '1920', seed: '7' });
+  });
+
+  it.each([[429, 2], [500, 3]])('falls back to Pollinations when Cloudflare answers %i', async (status, calls) => {
+    fetchMock.mockImplementation(async (url: any) =>
+      String(url).includes('cloudflare') ? cloudflare(status, { errors: [{ message: 'no' }] }) : new Response('backup', { status: 200 })
+    );
+    expect(await (await load()).generateImage({ prompt: 'x' })).toMatchObject({ provider: 'pollinations', model: 'sana' });
+    expect(fetchMock).toHaveBeenCalledTimes(calls); // a daily limit isn't retried, a server error is once
+  });
+});

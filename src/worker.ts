@@ -97,8 +97,9 @@ export async function handler(event: any, context: { getRemainingTimeInMillis():
     return { statusCode: 202 };
   }
 
-  // Also picks up any older pending jobs, while there's time to finish one.
-  while (context.getRemainingTimeInMillis() > 6 * 60 * 1000) {
+  // Also picks up any older pending jobs, while there's time to finish the
+  // slowest kind (a 6-slide carousel with second attempts).
+  while (context.getRemainingTimeInMillis() > 10 * 60 * 1000) {
     const job = await claimNextPendingJob();
     if (!job) return;
     await processOneJob(job);

@@ -43,15 +43,13 @@ function resolveGenerationDimensions(
 // scene (see describeScene in creative.service.ts).
 const NO_TEXT_DIRECTIVE = 'no text, letters, signage, or logos in the image';
 
-// Bounded per the spec doc's Fix #2: a fixed number of attempts up front,
-// falling back to the best-scoring one, rather than an open-ended retry loop.
-// Was 2 - halved to 1 to cut worst-case generation time roughly in half,
-// now that the QA call itself is properly bounded too (see
-// GEMINI_VISION_TIMEOUT_MS in creative.service.ts). Trade-off: a QA-flagged
-// image is no longer retried once, it just ships as the single attempt -
-// raise back to 2 if generation speed stops being the priority and
-// occasional QA-flagged images become the bigger complaint instead.
-const MAX_IMAGE_ATTEMPTS = 1;
+// An image that fails Brand QA gets one more try, and the better of the two is
+// kept. Images that pass cost nothing extra; a retry can take about a minute
+// (the free provider allows one image per 45s).
+const MAX_IMAGE_ATTEMPTS = 2;
+// The website stops waiting after 10 minutes, and a 6-slide carousel already
+// takes about 5, so only this many slides per carousel get a second try.
+const MAX_CAROUSEL_RETRIES = 2;
 
 interface ImageAttempt {
   generated: GeneratedImage;
@@ -113,7 +111,7 @@ export function findMatchingSiteImage(matchText: string, siteImages: SiteImage[]
  * off-brand Pollinations render shipped straight to the asset library with
  * no check, unlike the text pipeline's bounded-retry-plus-best-of-N in
  * creative.service.ts. This mirrors that same pattern for images: try up to
- * MAX_IMAGE_ATTEMPTS times, return as soon as one passes, and fall back to
+ * `maxAttempts` times, return as soon as one passes, and fall back to
  * whichever attempt scored highest if none did - a fixed, predictable cost
  * ceiling per generation instead of retrying indefinitely.
  *
@@ -128,14 +126,15 @@ export function findMatchingSiteImage(matchText: string, siteImages: SiteImage[]
  * A matched image that fails to fetch (dead link, timeout) falls through to
  * normal generation rather than failing the request.
  */
-async function generateBrandQaApprovedImage(
+export async function generateBrandQaApprovedImage(
   prompt: string,
   width: number,
   height: number,
   brandDna: any,
   seedBase?: number,
-  matchText?: string
-): Promise<ImageAttempt> {
+  matchText?: string,
+  maxAttempts: number = MAX_IMAGE_ATTEMPTS
+): Promise<ImageAttempt & { attempts: number }> {
   const match = findMatchingSiteImage(matchText || prompt, brandDna?.site_images);
   if (match) {
     try {
@@ -147,6 +146,7 @@ async function generateBrandQaApprovedImage(
           score: 100,
           feedback: `Used the brand's own existing image (matched alt text: "${match.alt}") instead of generating one.`,
         },
+        attempts: 1,
       };
     } catch (err: any) {
       console.warn('[Photoshoot] Matched site image failed to fetch, falling back to generation:', err.message);
@@ -155,16 +155,23 @@ async function generateBrandQaApprovedImage(
 
   const baseSeed = seedBase ?? Math.floor(Math.random() * 1_000_000);
   const attempts: ImageAttempt[] = [];
+  let tried = 0; // includes an attempt that broke, since it took time too
 
-  for (let i = 0; i < MAX_IMAGE_ATTEMPTS; i++) {
-    const generated = await generateImage({ prompt, width, height, seed: baseSeed + i * 7919 });
-    const qa = await runImageBrandQaNode(generated.buffer, brandDna, generated.mimeType);
-    const attempt: ImageAttempt = { generated, qa };
-    attempts.push(attempt);
-    if (qa.isApproved) return attempt;
+  for (let i = 0; i < maxAttempts; i++) {
+    tried++;
+    try {
+      const generated = await generateImage({ prompt, width, height, seed: baseSeed + i * 7919 });
+      const qa = await runImageBrandQaNode(generated.buffer, brandDna, generated.mimeType);
+      attempts.push({ generated, qa });
+      if (qa.isApproved) break;
+    } catch (err: any) {
+      if (attempts.length === 0) throw err;
+      console.warn('[Photoshoot] Second attempt failed, keeping the first image:', err.message);
+    }
   }
 
-  return attempts.reduce((best, cur) => (cur.qa.score > best.qa.score ? cur : best));
+  const best = attempts.reduce((best, cur) => (cur.qa.score > best.qa.score ? cur : best));
+  return { ...best, attempts: tried };
 }
 
 export interface PhotoshootImageResult {
@@ -398,6 +405,7 @@ export async function generateCarousel(
       span.setAttribute('carousel.aspect', aspect || 'portrait');
 
       const slides: CarouselSlide[] = [];
+      let retriesLeft = MAX_CAROUSEL_RETRIES;
 
       for (let i = 0; i < clampedCount; i++) {
         const angle = SLIDE_ANGLES[i % SLIDE_ANGLES.length];
@@ -413,7 +421,10 @@ export async function generateCarousel(
         );
 
         const imagePrompt = `${art.imagePrompt} ${NO_TEXT_DIRECTIVE}.`;
-        const { generated, qa } = await generateBrandQaApprovedImage(imagePrompt, width, height, brandDna, i * 7919, slidePrompt);
+        const { generated, qa, attempts } = await generateBrandQaApprovedImage(
+          imagePrompt, width, height, brandDna, i * 7919, slidePrompt, retriesLeft > 0 ? MAX_IMAGE_ATTEMPTS : 1
+        );
+        retriesLeft -= attempts - 1;
         const rawBackground = await normalizeImage(generated.buffer, width, height);
         const eyebrow = `${i + 1} / ${clampedCount}`;
         const accentColor = (brandDna.colors || [])[0];

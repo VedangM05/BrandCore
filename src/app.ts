@@ -107,7 +107,7 @@ app.delete('/api/projects/:id', requireAuth, handleDeleteProject);
 app.post('/api/creative/generate', requireAuth, enforceQuotaMiddleware, handleCreativeGenerate);
 app.get('/api/creative/ideas', requireAuth, enforceQuotaMiddleware, handleCreativeIdeas);
 
-// AI Photoshoot endpoints - real image generation (Pollinations/FLUX) + server-side text compositing
+// AI Photoshoot endpoints - real image generation (image.service.ts) + server-side text compositing
 app.post('/api/photoshoot/image', requireAuth, enforceQuotaMiddleware, handleGenerateImage);
 app.post('/api/photoshoot/post', requireAuth, enforceQuotaMiddleware, handleGeneratePost);
 app.post('/api/photoshoot/carousel', requireAuth, enforceQuotaMiddleware, handleGenerateCarousel);

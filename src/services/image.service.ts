@@ -3,9 +3,9 @@ import { trace, SpanStatusCode } from '@opentelemetry/api';
 const tracer = trace.getTracer('brandcore-image-service');
 
 const POLLINATIONS_BASE_URL = process.env.POLLINATIONS_BASE_URL || 'https://image.pollinations.ai';
-// Optional: a free Pollinations account token raises the anonymous rate limit
-// (1 image per 45s) and removes the watermark. Entirely optional - unset works fine.
-const POLLINATIONS_TOKEN = process.env.POLLINATIONS_TOKEN;
+// What the free service actually runs, whatever model is asked for.
+const POLLINATIONS_MODEL = 'sana';
+const CLOUDFLARE_MODEL = '@cf/black-forest-labs/flux-2-klein-4b';
 
 export interface GenerateImageOptions {
   prompt: string;
@@ -35,11 +35,41 @@ function sleep(ms: number): Promise<void> {
 }
 
 /**
- * Generates an image via Pollinations.ai (FLUX-backed, no API key required).
- * This is a free, open-model image generation backend chosen specifically
- * because it has no billing/quota wall - see src/services/image.service.ts
- * usage sites for context. Retries on rate-limit/5xx with backoff, since the
- * anonymous tier only allows one image every 45s.
+ * FLUX.2 klein on Cloudflare Workers AI: photographic, no watermark, seconds
+ * per image. The free plan covers about 95 square or 48 story images a day,
+ * shared by all users, and refuses requests after that rather than charging.
+ * Returns null if it isn't set up or can't make the image.
+ */
+async function generateWithCloudflare(prompt: string, width: number, height: number, seed: number): Promise<Buffer | null> {
+  const { CLOUDFLARE_ACCOUNT_ID: account, CLOUDFLARE_API_TOKEN: token } = process.env;
+  if (!account || !token) return null;
+
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const form = new FormData();
+      for (const [key, value] of Object.entries({ prompt, width, height, seed })) form.append(key, String(value));
+      const response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${account}/ai/run/${CLOUDFLARE_MODEL}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: form,
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+      const body: any = await response.json().catch(() => null);
+      if (response.ok && body?.result?.image) return Buffer.from(body.result.image, 'base64');
+      console.warn(`[Image] Cloudflare returned HTTP ${response.status}: ${body?.errors?.[0]?.message || 'no image'}`);
+      if (response.status < 500) return null; // bad key, daily limit, refused prompt: trying again won't help
+    } catch (err: any) {
+      console.warn('[Image] Cloudflare request failed:', err.message);
+    }
+  }
+  return null;
+}
+
+/**
+ * Generates an image with Cloudflare, or with Pollinations.ai when Cloudflare
+ * isn't set up, is down or is out of free images for the day. Pollinations
+ * needs no key, but its small model looks less real, is watermarked and allows
+ * one image per 45s, so this waits and retries on its rate limit.
  */
 export async function generateImage(options: GenerateImageOptions): Promise<GeneratedImage> {
   return tracer.startActiveSpan('generate_image', async (span) => {
@@ -47,8 +77,6 @@ export async function generateImage(options: GenerateImageOptions): Promise<Gene
     const height = options.height || DEFAULT_HEIGHT;
     const seed = options.seed ?? Math.floor(Math.random() * 1_000_000);
 
-    span.setAttribute('image.provider', 'pollinations');
-    span.setAttribute('image.model', 'flux');
     span.setAttribute('image.width', width);
     span.setAttribute('image.height', height);
 
@@ -56,15 +84,26 @@ export async function generateImage(options: GenerateImageOptions): Promise<Gene
       ? `${options.prompt}. Avoid: ${options.negativePrompt}`
       : options.prompt;
 
+    const cloudflareImage = await generateWithCloudflare(promptText, width, height, seed);
+    if (cloudflareImage) {
+      span.setAttribute('image.provider', 'cloudflare');
+      span.setAttribute('image.bytes', cloudflareImage.length);
+      span.setStatus({ code: SpanStatusCode.OK });
+      span.end();
+      // Cloudflare doesn't say which format it used; PNG and JPEG are told apart by their first byte.
+      const mimeType = cloudflareImage[0] === 0x89 ? 'image/png' : 'image/jpeg';
+      return { buffer: cloudflareImage, mimeType, provider: 'cloudflare', model: CLOUDFLARE_MODEL, prompt: promptText, width, height };
+    }
+    span.setAttribute('image.provider', 'pollinations');
+
     const params = new URLSearchParams({
       width: String(width),
       height: String(height),
-      model: 'flux',
+      model: POLLINATIONS_MODEL,
       nologo: 'true',
       safe: 'true',
       seed: String(seed),
     });
-    if (POLLINATIONS_TOKEN) params.set('token', POLLINATIONS_TOKEN);
 
     const url = `${POLLINATIONS_BASE_URL}/prompt/${encodeURIComponent(promptText)}?${params.toString()}`;
 
@@ -112,7 +151,7 @@ export async function generateImage(options: GenerateImageOptions): Promise<Gene
           buffer,
           mimeType,
           provider: 'pollinations',
-          model: 'flux',
+          model: POLLINATIONS_MODEL,
           prompt: promptText,
           width,
           height,
