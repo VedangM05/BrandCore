@@ -57,7 +57,7 @@ export async function getClient(): Promise<PoolClient> {
 }
 
 /**
- * Initializes the database schema using the schema.sql file and seeds default accounts.
+ * Initializes the database schema using the schema.sql file.
  */
 export async function initializeDatabase() {
   const schemaPath = path.join(process.cwd(), 'src/db/schema.sql');

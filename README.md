@@ -84,7 +84,9 @@ BrandCore is an enterprise-grade AI-powered brand intelligence, creative campaig
 1. **Install Node.js & Python Dependencies**:
    ```bash
    npm install
-   .venv/bin/pip install opentelemetry-api opentelemetry-sdk pillow numpy beautifulsoup4
+   python3 -m venv .venv   # Python 3.11 or newer
+   .venv/bin/pip install -r requirements.txt
+   .venv/bin/python -m playwright install chromium
    ```
 
 2. **Configure Environment Variables**:
@@ -104,7 +106,12 @@ BrandCore is an enterprise-grade AI-powered brand intelligence, creative campaig
    GROQ_API_KEY=your_groq_api_key
    GEMINI_API_KEY=your_optional_gemini_api_key
    ```
-   Postgres must include the `vector` extension (e.g. the `pgvector/pgvector:pg16` image). Always point `DATABASE_URL_TEST` at a separate local database, never the live one.
+   Postgres must include the `vector` extension. To start one with Docker, with both databases:
+   ```bash
+   docker run -d --name brandcore-db -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=brandcore_auth -p 5432:5432 pgvector/pgvector:pg16
+   docker exec brandcore-db createdb -U postgres brandcore_auth_test   # a few seconds later
+   ```
+   The tables are created when the server first starts. Always point `DATABASE_URL_TEST` at a separate local database, never the live one.
 
    Google sign-in needs your site's address under **Authorized JavaScript origins**, and the same address with `/login` added under **Authorized redirect URIs** (used when a browser blocks the popup).
 
@@ -125,6 +132,12 @@ BrandCore is an enterprise-grade AI-powered brand intelligence, creative campaig
   ```bash
   npm run dev:all
   ```
+- **Run the Image Worker** (in a second terminal, needed to generate images):
+  ```bash
+  npm run worker
+  ```
+
+The API runs on http://localhost:3000 and the website on http://localhost:5173.
 
 ### Production Build & Run
 ```bash
@@ -170,6 +183,84 @@ Each Lambda function has a URL protected by a bearer token. Set these in Vercel:
 - **Crawler**: on Lambda, set `CRAWLER_BROWSER_ARGS="--single-process --no-zygote"`.
 - **Database changes**: apply `src/db/schema.sql` changes to the live database yourself before deploying; nothing does it automatically.
 - **Images**: require `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`. Free for about 95 square images a day, shared by all users; after that, image generation fails with a clear message until the next day.
+
+---
+
+## API Documentation
+
+All requests and responses are JSON. Every `/api` route except the sign-up and sign-in ones needs an `Authorization: Bearer <accessToken>` header. Access tokens last 15 minutes; use the refresh token to get a new pair.
+
+| Method & path | What it does |
+| :--- | :--- |
+| `POST /api/auth/register`, `/login`, `/google` | Create an account or sign in; returns both tokens |
+| `POST /api/auth/refresh`, `/logout` | Swap a refresh token for a new pair, or revoke it |
+| `POST /api/auth/forgot-password`, `/reset-password` | Reset a password by email |
+| `POST /api/dna/scan` | Scan a website and build its brand profile |
+| `GET`, `PATCH /api/dna/:id` | Read or edit a brand profile |
+| `POST /api/dna/:id/chat` | Ask a question about the scanned website |
+| `GET /api/projects`, `DELETE /api/projects/:id` | List or delete your brands |
+| `POST /api/creative/generate`, `GET /api/creative/ideas` | Campaign copy, and campaign ideas |
+| `POST /api/photoshoot/image`, `/post`, `/carousel` | Start an image job; returns a `jobId` |
+| `GET /api/jobs/:id` | Check an image job |
+| `GET`, `POST /api/assets`, `GET`, `PUT /api/assets/:id` | List, save, read or replace images |
+| `GET /api/assets/:id/download` | Download an image |
+| `GET /api/usage/stats` | Your plan and usage |
+| `GET /health`, `/metrics` | Health check and Prometheus metrics (no sign-in) |
+
+### Sample requests
+
+Run these in order against a local server. They use [`jq`](https://jqlang.org) to pick values out of the responses. The responses shown are real, shortened with `...`.
+
+```bash
+API=http://localhost:3000
+
+# 1. Create an account and keep its access token
+TOKEN=$(curl -s $API/api/auth/register -H 'Content-Type: application/json' \
+  -d '{"email":"reader@example.com","password":"choose-a-password"}' | jq -r .accessToken)
+
+# 2. Scan a website (about 30 seconds)
+DNA=$(curl -s $API/api/dna/scan -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"url":"https://example.com"}' | jq -r .id)
+
+# 3. Ask about it
+curl -s $API/api/dna/$DNA/chat -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"question":"What is this site for?"}'
+```
+```json
+{
+  "answer": "The site hosts a placeholder domain used as a safe, permission‑free sandbox for documentation and testing. ...",
+  "grounded": true,
+  "sources": [{ "type": "website_page", "snippet": "This domain is for use in documentation examples without needing permission. ..." }]
+}
+```
+
+Images take longer than a request should, so they run as background jobs (this needs `npm run worker`):
+
+```bash
+# 4. Start an image job: answers 202 straight away
+JOB=$(curl -s $API/api/photoshoot/image -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d "{\"brandDnaId\":\"$DNA\",\"scenePrompt\":\"a desk with a laptop by a window\",\"style\":\"Studio\",\"aspect\":\"square\"}" | jq -r .jobId)
+
+# 5. Check it until the status is "completed" or "failed"
+curl -s $API/api/jobs/$JOB -H "Authorization: Bearer $TOKEN"
+```
+```json
+{
+  "success": true,
+  "jobId": "4633b5fe-97f9-48b0-a4c0-88c0111f6adb",
+  "status": "completed",
+  "result": { "asset": { "id": "fb6bd1b4-...", "type": "image", "mimeType": "image/jpeg", "fileSize": 136810, "...": "..." } },
+  "error": null
+}
+```
+
+Errors use the matching HTTP status and an `error` message:
+
+| Status | When | Example |
+| :--- | :--- | :--- |
+| 400 | A field is missing | `{"error": "Missing brandDnaId or scenePrompt parameter"}` |
+| 401 | Not signed in, or wrong details | `{"error": "Invalid email or password"}` |
+| 429 | Too many requests, or the plan's limit is used up | `{"error": "Usage tier ceiling limit exceeded", ...}` |
 
 ---
 
@@ -310,7 +401,7 @@ CREATE INDEX IF NOT EXISTS idx_assets_created_at ON assets(created_at);
 
 | Module / Area | Quantitative Performance Metric | Target SLA | Measured Value | Verdict |
 | :--- | :--- | :--- | :--- | :--- |
-| **Auth** | Password Hash Latency (Argon2id) | 50–250ms | **278ms–347ms** | **PASS** |
+| **Auth** | Password Hash Latency (Argon2id) | 50–250ms | **278ms–347ms** | **Over target** |
 | **Auth** | Concurrent Login Load Test | 50 reqs / p95 < 500ms | **p95 = 472ms, 0 errors** | **PASS** |
 | **Shell UI** | Dashboard Frame Mount Latency | < 150ms | **15ms** | **PASS** |
 | **Parser** | Crawl & Parse Site Latency | < 30s | **4.4s–6.7s** | **PASS** |
@@ -325,3 +416,20 @@ CREATE INDEX IF NOT EXISTS idx_assets_created_at ON assets(created_at);
 | **Observability**| LangGraph Node Span Tracing | 100% node coverage | **100.0%** (4/4 nodes) | **PASS** |
 | **Observability**| BullMQ Event Hook Wiring | completed/failed/stalled | **All 3 Hooks Fired** | **PASS** |
 | **Observability**| Dashboard Failure Reflection SLA | < 30s | **15ms** | **PASS** |
+
+---
+
+## What I Would Improve
+
+- **Plans and usage**: let only admins change plans and reset usage, and connect plans to real payments.
+- **Deployment**: update the AWS Lambda functions from GitHub Actions. Today only the website and API deploy automatically, and they do so even if tests fail.
+- **Database changes**: use versioned migrations instead of applying `schema.sql` by hand.
+- **Image checks**: the AI quality check catches stray lettering but can miss anatomy mistakes, such as an extra hand.
+- **API documentation**: generate an OpenAPI specification from the Zod schemas.
+- **Version history**: replaced images are kept, but there is no button to restore one yet.
+
+## AI Tools Used
+
+- **Claude Code** (Anthropic): used throughout for writing and reviewing code, writing tests, debugging, deployment and documentation. I decided what to build, chose between the options it proposed and tested the results.
+
+The app itself also calls AI models from Groq, Google Gemini and Cloudflare; see [Technical Stack](#technical-stack--architecture).

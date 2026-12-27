@@ -1,3 +1,6 @@
+// For the accounts created in the throwaway test database (seedDefaultUsers).
+process.env.TEST_USER_PASSWORD = 'password123';
+
 module.exports = {
   testTimeout: 60000,
   maxWorkers: 1,

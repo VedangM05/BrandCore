@@ -544,11 +544,15 @@ export async function resetPassword(token: string, newPassword: string): Promise
   });
 }
 
+/** Creates the accounts the test suite signs in with. Does nothing outside tests. */
 export async function seedDefaultUsers(): Promise<void> {
+  const password = process.env.TEST_USER_PASSWORD;
+  if (process.env.NODE_ENV !== 'test' || !password) return;
+
   const defaultAccounts = [
-    { email: 'vedang@brandcore.com', password: 'password123', role: 'admin' },
-    { email: 'admin@brandcore.com', password: 'password123', role: 'admin' },
-    { email: 'demo@brandcore.com', password: 'password123', role: 'user' },
+    { email: 'vedang@brandcore.com', role: 'admin' },
+    { email: 'admin@brandcore.com', role: 'admin' },
+    { email: 'demo@brandcore.com', role: 'user' },
   ];
 
   for (const account of defaultAccounts) {
@@ -556,9 +560,8 @@ export async function seedDefaultUsers(): Promise<void> {
       const normalizedEmail = account.email.toLowerCase().trim();
       const existing = await query('SELECT id FROM users WHERE LOWER(email) = LOWER($1)', [normalizedEmail]);
       if (existing.rows.length === 0) {
-        const hashedPassword = await hashPassword(account.password);
-        // Pre-verified - these are trusted demo/seed accounts, not real
-        // signups that need to prove email ownership.
+        const hashedPassword = await hashPassword(password);
+        // Pre-verified: test accounts, not real signups.
         await query(
           'INSERT INTO users (email, password_hash, role, email_verified) VALUES ($1, $2, $3, TRUE)',
           [normalizedEmail, hashedPassword, account.role]
