@@ -7,12 +7,13 @@ BrandCore is an enterprise-grade AI-powered brand intelligence, creative campaig
 ## Technical Stack & Architecture
 
 - **Backend Framework**: Node.js, Express, TypeScript
-- **Database & Storage**: PostgreSQL (Relational Metadata & GIN Indexing), AWS S3 / Local Filesystem (Asset Storage)
-- **AI & Agent Orchestration**: Groq API (Llama 3.3/3.1, open-weight models) for copy/QA/chat, Gemini API for knowledge-base embeddings, Zod Schema Validation, LangGraph Multi-Agent Parallel Workflow
+- **Database & Storage**: PostgreSQL on Supabase with pgvector (Relational Metadata, GIN Indexing & Vector Search), Cloudinary / Local Filesystem (Asset Storage)
+- **AI & Agent Orchestration**: Groq API (open-weight models) for copy/QA/chat, Gemini API for image brand checks, Pollinations (FLUX) for images, our own bge-m3 vectoriser for website Q&A search, Zod Schema Validation, LangGraph Multi-Agent Parallel Workflow
 - **Queueing & Async Jobs**: BullMQ, Redis (`ioredis`), Event-driven Lifecycle Monitoring
 - **Caching & Cost Control**: Dual-layer Cache (Exact Redis + Cosine Semantic Similarity Vector Engine $\ge 0.85$), Hard Tier Quota Enforcement Middleware (`free`, `pro`, `enterprise`)
 - **Frontend Architecture**: React (v18), React Router (v6), Tailwind CSS, Vite, Glassmorphism UI
 - **Observability & Telemetry**: OpenTelemetry (Node & Web SDKs), Prometheus Metrics Exporter (`/metrics`), Grafana Dashboard Endpoint (`/api/observability/dashboard`)
+- **Hosting**: Vercel (frontend & API), AWS Lambda (vectoriser, website crawler, image worker) - see [Deployment](#deployment)
 - **Testing & Tooling**: Jest (Dual-Project Split Environment: `backend` node runner + `frontend` jsdom runner)
 
 ---
@@ -24,6 +25,7 @@ BrandCore is an enterprise-grade AI-powered brand intelligence, creative campaig
 │   ├── app.ts                        # Express application bootstrap & route registration
 │   ├── server.ts                     # Main Express server entrypoint
 │   ├── instrumentation.ts            # OpenTelemetry SDK bootstrap
+│   ├── worker.ts                     # Image worker (AWS Lambda handler, or local polling)
 │   ├── controllers/                  # Express REST controllers
 │   │   ├── auth.controller.ts        # Authentication & Refresh Token handlers
 │   │   ├── dna.controller.ts         # Brand DNA scanner handlers
@@ -43,6 +45,10 @@ BrandCore is an enterprise-grade AI-powered brand intelligence, creative campaig
 │   │   ├── creative.service.ts       # LangGraph multi-agent parallel execution workflow
 │   │   ├── cache.service.ts          # Exact & Cosine vector similarity semantic cache
 │   │   ├── quota.service.ts          # Tier limit tracking & billing recording
+│   │   ├── embedding.service.ts      # Client for the vectoriser service
+│   │   ├── knowledgeBase.service.ts  # Website Q&A indexing & search (pgvector, keyword fallback)
+│   │   ├── generationJob.service.ts  # Image job records & starting the worker
+│   │   ├── image.service.ts          # Pollinations image generation
 │   │   ├── asset.service.ts          # Multi-attribute GIN filtering & file streaming
 │   │   ├── metrics.service.ts        # Prometheus metrics registry & Grafana dashboard
 │   │   ├── queue.service.ts          # BullMQ lifecycle hooks & W3C trace context propagation
@@ -52,6 +58,10 @@ BrandCore is an enterprise-grade AI-powered brand intelligence, creative campaig
 │       ├── App.tsx                   # React root router
 │       ├── context/                  # Workspace state providers (ProjectContext)
 │       └── components/               # UI components (DashboardShell framework)
+├── api/                              # Vercel serverless entrypoint
+├── vectorizer/                       # Text-to-vector service (Python, bge-m3)
+├── crawler/                          # Website crawler service (Python, Crawl4AI)
+├── worker/                           # Image worker Dockerfile & settings script
 ├── tests/                            # Comprehensive integration & unit tests
 │   ├── auth.test.ts                  # Auth module unit tests
 │   ├── integration.test.ts           # End-to-end API integration tests
@@ -78,12 +88,12 @@ BrandCore is an enterprise-grade AI-powered brand intelligence, creative campaig
    ```
 
 2. **Configure Environment Variables**:
-   Create `.env` file in the project root:
+   Copy `.env.example` to `.env` in the project root; it explains every setting. The essentials:
    ```env
    PORT=3000
    NODE_ENV=development
-   DATABASE_URL=postgresql://postgres.project:password@host:6543/postgres
-   DATABASE_URL_TEST=postgresql://postgres.project:password@host:6543/postgres
+   DATABASE_URL=postgresql://postgres:postgres@localhost:5432/brandcore_auth
+   DATABASE_URL_TEST=postgresql://postgres:postgres@localhost:5432/brandcore_auth_test
    JWT_ACCESS_SECRET=super_secret_access_key
    JWT_REFRESH_SECRET=super_secret_refresh_key
    JWT_ACCESS_EXPIRES_IN=15m
@@ -91,8 +101,12 @@ BrandCore is an enterprise-grade AI-powered brand intelligence, creative campaig
    ARGON2_MEMORY_COST=65536
    ARGON2_TIME_COST=3
    ARGON2_PARALLELISM=4
+   GROQ_API_KEY=your_groq_api_key
    GEMINI_API_KEY=your_optional_gemini_api_key
    ```
+   Postgres must include the `vector` extension (e.g. the `pgvector/pgvector:pg16` image). Always point `DATABASE_URL_TEST` at a separate local database, never the live one.
+
+   Google sign-in needs your site's address under **Authorized JavaScript origins**, and the same address with `/login` added under **Authorized redirect URIs** (used when a browser blocks the popup).
 
 ---
 
@@ -134,6 +148,31 @@ npm run start
 
 ---
 
+## Deployment
+
+| Part | Runs on | Updated by |
+| :--- | :--- | :--- |
+| Frontend & API | Vercel | Pushing to `main` (even if tests fail, so check them on a branch first) |
+| `vectorizer/` - turns text into vectors for website Q&A | AWS Lambda | Manually |
+| `crawler/` - reads websites during a scan | AWS Lambda | Manually |
+| `worker/` + `src/worker.ts` - generates images in the background | AWS Lambda | Manually |
+
+Each Lambda function has a URL protected by a bearer token. Set these in Vercel:
+
+| Service | Address | Token |
+| :--- | :--- | :--- |
+| Vectoriser | `VECTORIZER_URL` | `VECTORIZER_TOKEN` |
+| Crawler | `CRAWLER_SERVICE_URL` | `CRAWLER_SERVICE_TOKEN` |
+| Image worker | `IMAGE_WORKER_URL` | `IMAGE_WORKER_TOKEN` |
+
+- **Updating a Lambda function**: build its image (the command is at the top of its Dockerfile), push it to Amazon ECR, then run `aws lambda update-function-code`. The vectoriser also needs `vectorizer/get_model.sh` run once first.
+- **Image worker keys**: `bash worker/push-env.sh` copies the settings it needs from `.env`.
+- **Crawler**: on Lambda, set `CRAWLER_BROWSER_ARGS="--single-process --no-zygote"`.
+- **Database changes**: apply `src/db/schema.sql` changes to the live database yourself before deploying; nothing does it automatically.
+- **Image speed**: Pollinations' free tier allows one image every 45 seconds, and the app waits when it reaches that limit. An optional `POLLINATIONS_TOKEN` is supported.
+
+---
+
 ## Module Specifications & Architecture
 
 ### 1. Auth & User Management
@@ -144,10 +183,10 @@ npm run start
 - **Frontend**: Glassmorphism dashboard frame with active workspace state provider (`ProjectContext`) and 60 FPS responsive layout.
 
 ### 3. Crawler & Parser / Vision Analysis
-- **Engine**: Python Crawl4AI subprocess parsing DOM text hierarchies and Pillow (PIL) + NumPy extracting color palettes and logos.
+- **Engine**: Python Crawl4AI (the crawler service in production, a local subprocess otherwise) parsing DOM text hierarchies and Pillow (PIL) + NumPy extracting color palettes and logos.
 
 ### 4. Brand Intelligence (Brand DNA)
-- **Synthesis**: Single optimized Groq API call (Llama 3.3 70B, with model fallbacks) with local heuristics fallback.
+- **Synthesis**: Single optimized Groq API call (open-weight models, with fallbacks) with local heuristics fallback.
 - **Validation**: Enforces 100% Zod schema validation (`BrandDnaSchema`).
 
 ### 5. Creative Generation Pipeline
@@ -170,7 +209,9 @@ npm run start
 
 ---
 
-## Complete Database DDL Schema (`src/db/schema.sql`)
+## Core Database Tables
+
+A simplified overview. `src/db/schema.sql` is the full, current schema, including `projects`, `generation_jobs` and `knowledge_chunks`.
 
 ```sql
 CREATE TABLE IF NOT EXISTS users (
