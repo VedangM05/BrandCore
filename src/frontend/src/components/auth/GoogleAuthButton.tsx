@@ -11,6 +11,41 @@ export function isGoogleAuthConfigured(): boolean {
   return typeof __GOOGLE_CLIENT_ID__ !== 'undefined' && Boolean(__GOOGLE_CLIENT_ID__);
 }
 
+const SCOPE = 'openid email profile';
+const STATE_KEY = 'google_oauth_state';
+
+/**
+ * Full-page version of the same Google sign-in, for browsers that block the
+ * popup. Google sends the user back to /login with the token in the URL hash.
+ * `<origin>/login` must be an "Authorized redirect URI" on the Google client.
+ */
+export function googleRedirectUrl(clientId: string): string {
+  const state = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+  sessionStorage.setItem(STATE_KEY, state);
+  return `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: `${window.location.origin}/login`,
+    response_type: 'token',
+    scope: SCOPE,
+    prompt: 'select_account',
+    state,
+  })}`;
+}
+
+/** Reads Google's reply from the URL hash (once - it's removed straight away so the token isn't left in the address bar). */
+function takeRedirectResult(): { token?: string; error?: string } | null {
+  const params = new URLSearchParams(window.location.hash.slice(1));
+  if (!params.has('state') || !(params.has('access_token') || params.has('error'))) return null;
+
+  window.history.replaceState(window.history.state, '', window.location.pathname);
+  const expected = sessionStorage.getItem(STATE_KEY);
+  sessionStorage.removeItem(STATE_KEY);
+  // Without this check, a crafted link could sign someone into another person's account.
+  if (!expected || params.get('state') !== expected) return { error: 'Google sign-in could not be verified. Please try again.' };
+  if (params.get('error') === 'access_denied') return null; // the user cancelled
+  return params.get('access_token') ? { token: params.get('access_token')! } : { error: 'Google sign-in failed' };
+}
+
 export interface GoogleAuthButtonProps {
   label?: string;
   onSuccess: (accessToken: string) => void | Promise<void>;
@@ -44,6 +79,13 @@ export const GoogleAuthButton: React.FC<GoogleAuthButtonProps> = ({ label = 'Con
 
   useEffect(() => {
     if (!clientId) return;
+    const result = takeRedirectResult();
+    if (result?.token) void onSuccess(result.token);
+    else if (result?.error) onError?.(result.error);
+  }, [clientId, onSuccess, onError]);
+
+  useEffect(() => {
+    if (!clientId) return;
 
     let cancelled = false;
     // The GIS script (index.html) loads async/defer, so it may not be on
@@ -54,7 +96,7 @@ export const GoogleAuthButton: React.FC<GoogleAuthButtonProps> = ({ label = 'Con
       if (window.google?.accounts?.oauth2) {
         tokenClientRef.current = window.google.accounts.oauth2.initTokenClient({
           client_id: clientId,
-          scope: 'openid email profile',
+          scope: SCOPE,
           callback: async (response) => {
             setRequesting(false);
             if (!response?.access_token) {
@@ -65,6 +107,10 @@ export const GoogleAuthButton: React.FC<GoogleAuthButtonProps> = ({ label = 'Con
           },
           error_callback: (error) => {
             setRequesting(false);
+            if (error?.type === 'popup_failed_to_open') {
+              window.location.assign(googleRedirectUrl(clientId));
+              return;
+            }
             // "popup_closed" is the user simply cancelling - not a real error.
             if (error?.type !== 'popup_closed') {
               onError?.(error?.message || 'Google sign-in failed');

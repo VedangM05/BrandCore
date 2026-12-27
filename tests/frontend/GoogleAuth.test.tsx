@@ -1,6 +1,7 @@
 import React from 'react';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { App } from '../../src/frontend/src/App';
+import { googleRedirectUrl } from '../../src/frontend/src/components/auth/GoogleAuthButton';
 
 /**
  * __GOOGLE_CLIENT_ID__ is a Vite `define`-time global (see vite.config.ts) -
@@ -112,6 +113,46 @@ describe('Google sign-in on the auth pages', () => {
     // Give any (incorrect) error state a chance to render, then assert it didn't.
     await new Promise((r) => setTimeout(r, 20));
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  test('goes to Google in the same tab when the popup is blocked', async () => {
+    const google = mockGoogleIdentityServices();
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {}); // jsdom can't navigate, it only logs
+    render(<App />);
+    fireEvent.click(await screen.findByTestId('google-auth-button'));
+    await google.triggerError({ type: 'popup_failed_to_open', message: 'Failed to open popup window' });
+
+    expect(consoleError.mock.calls.flat().join(' ')).toContain('navigation');
+    expect(sessionStorage.getItem('google_oauth_state')).toBeTruthy();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  test('completes login when Google redirects back, and removes the token from the URL', async () => {
+    mockGoogleIdentityServices();
+    global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 401, json: async () => ({ error: 'stop here' }) });
+    const url = new URL(googleRedirectUrl('test-client-id'));
+    expect(url.searchParams.get('redirect_uri')).toBe(`${window.location.origin}/login`);
+    window.history.pushState({}, '', `/login#access_token=redirect-token&state=${url.searchParams.get('state')}`);
+    render(<App />);
+
+    await waitFor(() =>
+      expect(global.fetch).toHaveBeenCalledWith(
+        '/api/auth/google',
+        expect.objectContaining({ body: JSON.stringify({ accessToken: 'redirect-token' }) })
+      )
+    );
+    expect(window.location.hash).toBe('');
+  });
+
+  test('refuses a redirect token this browser did not ask for', async () => {
+    mockGoogleIdentityServices();
+    global.fetch = jest.fn();
+    window.history.pushState({}, '', '/login#access_token=someone-elses-token&state=forged');
+    render(<App />);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('could not be verified');
+    expect(global.fetch).not.toHaveBeenCalledWith('/api/auth/google', expect.anything());
+    expect(window.location.hash).toBe('');
   });
 
   test('also renders on the signup page', async () => {
