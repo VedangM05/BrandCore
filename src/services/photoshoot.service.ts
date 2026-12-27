@@ -3,7 +3,7 @@ import { trace, SpanStatusCode, Span } from '@opentelemetry/api';
 import { generateImage, fetchSiteImage, GeneratedImage } from './image.service';
 import { compositeHeadlineOnImage, normalizeImage } from './composite.service';
 import { resolveBrandDna } from './brandDna.service';
-import { runImageBrandQaNode, ImageQaResult, getCachedOrGenerateCopyAndArt } from './creative.service';
+import { runImageBrandQaNode, ImageQaResult, getCachedOrGenerateCopyAndArt, describeScene } from './creative.service';
 import { createAsset, AssetRecord } from './asset.service';
 import { saveImageBuffer } from './storage.service';
 import { query } from '../db';
@@ -36,40 +36,11 @@ function resolveGenerationDimensions(
   return GENERATION_DIMENSIONS[(aspect as GenerationAspect) || fallback] || GENERATION_DIMENSIONS[fallback];
 }
 
-// One compact clause, not a multi-sentence paragraph - and callers put the
-// actual requested scene BEFORE this, not after. Confirmed live (both
-// against this app and with raw curl calls straight to Pollinations,
-// bypassing this app entirely) that FLUX's free/anonymous endpoint loses
-// prompt coherence on a long, multi-clause, multi-instruction prompt: the
-// old version of this function alone ran 4-5 full sentences (name/colors,
-// tone, audience, mission/purpose), stacked in front of the scene, the
-// style hint, AND a 3-sentence no-text paragraph - the combined prompt
-// produced a completely unrelated image (a random person's portrait) for a
-// concrete, detailed scene request ("a living room decorated for Diwali
-// with string lights and marigold garlands..."), while the exact same
-// scene text sent alone, with no brand/style padding at all, rendered
-// accurately on the first try. Shortening every piece and front-loading the
-// scene fixed it in the same side-by-side test. Kept purely as flavor
-// (mood/palette/purpose in one clause) rather than the multi-sentence
-// "authentically connected to what this business does" directive this used
-// to carry - that specific wording was strong enough to override even a
-// concrete, detailed scene description with generic brand-category imagery
-// (a real estate brand's mission text alone was enough to turn a
-// "festival poster" request and a "Diwali living room" request into the
-// same undecorated real-estate listing photo).
-function buildBrandVisualContext(brandDna: any): string {
-  const brandName = brandDna.title || brandDna.domain || '';
-  const colors: string[] = brandDna.colors || [];
-  const parts = [brandName ? `for ${brandName}` : null, colors.length > 0 ? `colors ${colors.slice(0, 2).join(', ')}` : null, brandDna.tone || null];
-  return parts.filter(Boolean).join(', ');
-}
-
 // Image models render text unreliably (garbled signage, mangled letters), so
 // every generated background explicitly excludes it - any real copy is
 // composited server-side afterward by composite.service.ts instead.
-// Shortened from a 3-sentence paragraph to one clause as part of the same
-// prompt-length fix documented on buildBrandVisualContext above - it stays
-// effective at the end of a short, scene-first prompt.
+// Kept to one clause at the end: long prompts make the image model lose the
+// scene (see describeScene in creative.service.ts).
 const NO_TEXT_DIRECTIVE = 'no text, letters, signage, or logos in the image';
 
 // Bounded per the spec doc's Fix #2: a fixed number of attempts up front,
@@ -218,10 +189,7 @@ export async function generatePhotoshootImage(
     try {
       const { brandDna, validDnaId } = await resolveBrandDna(brandDnaId, userId);
       const styleHint = STYLE_PROMPT_HINTS[style] || STYLE_PROMPT_HINTS.Studio;
-      // Scene first (primary subject, most weight), brand context last as
-      // flavor only - see buildBrandVisualContext's docstring for why.
-      const brandContext = buildBrandVisualContext(brandDna);
-      const fullPrompt = `${scenePrompt}. ${styleHint}.${brandContext ? ` ${brandContext}.` : ''} ${NO_TEXT_DIRECTIVE}.`;
+      const fullPrompt = `${await describeScene(scenePrompt, brandDna, styleHint)} ${NO_TEXT_DIRECTIVE}.`;
       // Default stays the original 1024x1024 (not the 1080 generation-preset
       // grid) when no aspect is given, so existing callers see no behavior change.
       const { width, height } = aspect ? resolveGenerationDimensions(aspect, 'square') : { width: 1024, height: 1024 };
@@ -305,10 +273,7 @@ export async function generateCampaignPost(
       span.setAttribute('cache.hit', cacheHit);
       if (cacheHit) span.setAttribute('cache.type', cacheType || 'unknown');
 
-      // Scene first (primary subject, most weight), brand context last as
-      // flavor only - see buildBrandVisualContext's docstring for why.
-      const brandContext = buildBrandVisualContext(brandDna);
-      const imagePrompt = `${art.imagePrompt}.${brandContext ? ` ${brandContext}.` : ''} ${NO_TEXT_DIRECTIVE}, the headline will be composited on afterward.`;
+      const imagePrompt = `${art.imagePrompt} ${NO_TEXT_DIRECTIVE}.`;
 
       const { generated, qa } = await generateBrandQaApprovedImage(imagePrompt, width, height, brandDna, undefined, prompt);
       const rawBackground = await normalizeImage(generated.buffer, width, height);
@@ -426,9 +391,6 @@ export async function generateCarousel(
       const clampedCount = Math.max(2, Math.min(6, slideCount ?? 4));
       const { brandDna, validDnaId } = await resolveBrandDna(brandDnaId, userId);
       const carouselId = crypto.randomUUID();
-      // Scene first (primary subject, most weight), brand context last as
-      // flavor only - see buildBrandVisualContext's docstring for why.
-      const brandContext = buildBrandVisualContext(brandDna);
       const { width, height } = resolveGenerationDimensions(aspect, 'portrait');
 
       span.setAttribute('carousel.slide_count', clampedCount);
@@ -450,7 +412,7 @@ export async function generateCarousel(
           '/api/photoshoot/carousel'
         );
 
-        const imagePrompt = `${art.imagePrompt}.${brandContext ? ` ${brandContext}.` : ''} ${NO_TEXT_DIRECTIVE}, the headline will be composited on afterward.`;
+        const imagePrompt = `${art.imagePrompt} ${NO_TEXT_DIRECTIVE}.`;
         const { generated, qa } = await generateBrandQaApprovedImage(imagePrompt, width, height, brandDna, i * 7919, slidePrompt);
         const rawBackground = await normalizeImage(generated.buffer, width, height);
         const eyebrow = `${i + 1} / ${clampedCount}`;

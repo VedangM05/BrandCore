@@ -9,7 +9,7 @@ trap 'rm -f "$tmp"' EXIT
 python3 - > "$tmp" <<'PY'
 import json, sys
 keys = ["DATABASE_URL", "CLOUDINARY_URL", "GROQ_API_KEY", "GEMINI_API_KEY", "IMAGE_WORKER_TOKEN"]
-optional = ["POLLINATIONS_TOKEN"]
+optional = ["POLLINATIONS_TOKEN", "VECTORIZER_URL", "VECTORIZER_TOKEN"]
 env = {}
 for line in open(".env"):
     k, sep, v = line.strip().partition("=")
