@@ -430,6 +430,13 @@ CREATE INDEX IF NOT EXISTS idx_assets_created_at ON assets(created_at);
 
 ## AI Tools Used
 
-- **Claude Code** (Anthropic): used throughout for writing and reviewing code, writing tests, debugging, deployment and documentation. I decided what to build, chose between the options it proposed and tested the results.
+BrandCore is my individual project. I set its direction and made the main product and technical decisions, including:
+
+- Replacing the hosted Qdrant and Gemini embeddings setup with a self-built vectoriser on AWS Lambda and pgvector, using the multilingual bge-m3 model
+- Tracking generated assets in SQL, so each image is linked to the job that made it and replaced versions are kept
+- Reviewing generated images on the live site, reporting that they didn't match the company's knowledge base, and moving image generation to Cloudflare for more realistic results
+- Setting up the cloud accounts, keys and environment settings, and deciding what to release and when
+
+I used **Claude Code** (Anthropic) as my coding assistant for writing and reviewing code, tests, debugging, deployment and documentation, working from my requirements and decisions.
 
 The app itself also calls AI models from Groq, Google Gemini and Cloudflare; see [Technical Stack](#technical-stack--architecture).
