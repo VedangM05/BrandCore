@@ -310,6 +310,53 @@ export async function updateAsset(id: string, input: UpdateAssetInput): Promise<
   });
 }
 
+export interface AssetVersion {
+  id: string;
+  filePath: string;
+  mimeType: string;
+  fileSize: number;
+  replacedAt: Date;
+}
+
+/** Earlier versions of an asset, newest first. The caller checks ownership. */
+export async function listAssetVersions(assetId: string): Promise<AssetVersion[]> {
+  const res = await query(
+    `SELECT id, file_path, mime_type, file_size, replaced_at
+     FROM asset_versions WHERE asset_id = $1 ORDER BY replaced_at DESC, id`,
+    [assetId]
+  );
+  return res.rows.map((r) => ({
+    id: r.id, filePath: r.file_path, mimeType: r.mime_type, fileSize: r.file_size, replacedAt: r.replaced_at,
+  }));
+}
+
+/**
+ * Swaps an earlier version back in; the one it replaces takes its place in
+ * asset_versions, so a restore can itself be undone. One statement for the
+ * same reason as updateAsset. Returns null if the version isn't this asset's,
+ * or was just restored by a simultaneous request.
+ */
+export async function restoreAssetVersion(assetId: string, versionId: string): Promise<AssetRecord | null> {
+  const res = await query(
+    `WITH old AS (
+       SELECT id, file_path, mime_type, file_size, meta_data FROM assets WHERE id = $1 FOR UPDATE
+     ), chosen AS (
+       DELETE FROM asset_versions v USING old WHERE v.id = $2 AND v.asset_id = old.id
+       RETURNING v.asset_id, v.file_path, v.mime_type, v.file_size, v.meta_data
+     ), saved AS (
+       INSERT INTO asset_versions (asset_id, file_path, mime_type, file_size, meta_data)
+       SELECT old.id, old.file_path, old.mime_type, old.file_size, old.meta_data FROM old JOIN chosen ON chosen.asset_id = old.id
+     )
+     UPDATE assets a
+     SET file_path = chosen.file_path, mime_type = chosen.mime_type, file_size = chosen.file_size, meta_data = chosen.meta_data
+     FROM chosen
+     WHERE a.id = chosen.asset_id
+     RETURNING a.id, a.user_id, a.brand_dna_id, a.campaign_id, a.name, a.type, a.file_path, a.mime_type, a.file_size, a.tags, a.meta_data, a.created_at`,
+    [assetId, versionId]
+  );
+  return res.rows.length ? mapAssetRow(res.rows[0]) : null;
+}
+
 /**
  * Creates high-performance streaming read pipeline for file downloads.
  *

@@ -34,7 +34,10 @@ import {
   handleCreateAsset,
   handleUpdateAsset,
   handleDownloadAsset,
-  handleGetAssetRawBackground
+  handleGetAssetRawBackground,
+  handleListAssetVersions,
+  handleGetAssetVersionImage,
+  handleRestoreAssetVersion
 } from './controllers/asset.controller';
 import {
   handlePrometheusMetrics,
@@ -43,6 +46,7 @@ import {
 } from './controllers/observability.controller';
 import { enforceQuotaMiddleware } from './middleware/quota.middleware';
 import { requireAuth, requireRole } from './middleware/auth.middleware';
+import { validate, buildOpenApi } from './openapi';
 
 const app = express();
 
@@ -81,63 +85,70 @@ app.use(express.json({ limit: '20mb' }));
 app.use('/api', apiRateLimiter);
 
 // Auth endpoints (public - these are how you obtain a token in the first place)
-app.post('/api/auth/register', authRateLimiter, handleRegister);
-app.post('/api/auth/login', authRateLimiter, handleLogin);
-app.post('/api/auth/refresh', authRateLimiter, handleRefresh);
-app.post('/api/auth/logout', handleLogout);
-app.post('/api/auth/google', authRateLimiter, handleGoogleAuth);
-app.get('/api/auth/verify-email', authRateLimiter, handleVerifyEmail);
+app.post('/api/auth/register', authRateLimiter, validate, handleRegister);
+app.post('/api/auth/login', authRateLimiter, validate, handleLogin);
+app.post('/api/auth/refresh', authRateLimiter, validate, handleRefresh);
+app.post('/api/auth/logout', validate, handleLogout);
+app.post('/api/auth/google', authRateLimiter, validate, handleGoogleAuth);
+app.get('/api/auth/verify-email', authRateLimiter, validate, handleVerifyEmail);
 app.post('/api/auth/resend-verification', requireAuth, authRateLimiter, handleResendVerification);
-app.post('/api/auth/forgot-password', authRateLimiter, handleForgotPassword);
-app.post('/api/auth/reset-password', authRateLimiter, handleResetPassword);
+app.post('/api/auth/forgot-password', authRateLimiter, validate, handleForgotPassword);
+app.post('/api/auth/reset-password', authRateLimiter, validate, handleResetPassword);
 
 // DNA endpoints
-app.post('/api/dna/scan', requireAuth, enforceQuotaMiddleware, handleDnaScan);
-app.post('/api/coordinator/run', requireAuth, enforceQuotaMiddleware, handleRunCoordinator);
+app.post('/api/dna/scan', requireAuth, validate, enforceQuotaMiddleware, handleDnaScan);
+app.post('/api/coordinator/run', requireAuth, validate, enforceQuotaMiddleware, handleRunCoordinator);
 app.get('/api/dna/:id', requireAuth, handleGetBrandDna);
-app.patch('/api/dna/:id', requireAuth, handleUpdateBrandDna);
-app.post('/api/dna/:id/chat', requireAuth, enforceQuotaMiddleware, handleAskBrandQuestion);
+app.patch('/api/dna/:id', requireAuth, validate, handleUpdateBrandDna);
+app.post('/api/dna/:id/chat', requireAuth, validate, enforceQuotaMiddleware, handleAskBrandQuestion);
 app.get('/api/dna/:id/knowledge-status', requireAuth, handleKnowledgeStatus);
-app.get('/api/dna/:id/chat/history', requireAuth, handleGetChatHistory);
+app.get('/api/dna/:id/chat/history', requireAuth, validate, handleGetChatHistory);
 
 app.get('/api/projects', requireAuth, handleListProjects);
 app.delete('/api/projects/:id', requireAuth, handleDeleteProject);
 
 // Creative Generation endpoints
-app.post('/api/creative/generate', requireAuth, enforceQuotaMiddleware, handleCreativeGenerate);
-app.get('/api/creative/ideas', requireAuth, enforceQuotaMiddleware, handleCreativeIdeas);
+app.post('/api/creative/generate', requireAuth, validate, enforceQuotaMiddleware, handleCreativeGenerate);
+app.get('/api/creative/ideas', requireAuth, validate, enforceQuotaMiddleware, handleCreativeIdeas);
 
 // AI Photoshoot endpoints - real image generation (image.service.ts) + server-side text compositing
-app.post('/api/photoshoot/image', requireAuth, enforceQuotaMiddleware, handleGenerateImage);
-app.post('/api/photoshoot/post', requireAuth, enforceQuotaMiddleware, handleGeneratePost);
-app.post('/api/photoshoot/carousel', requireAuth, enforceQuotaMiddleware, handleGenerateCarousel);
+app.post('/api/photoshoot/image', requireAuth, validate, enforceQuotaMiddleware, handleGenerateImage);
+app.post('/api/photoshoot/post', requireAuth, validate, enforceQuotaMiddleware, handleGeneratePost);
+app.post('/api/photoshoot/carousel', requireAuth, validate, enforceQuotaMiddleware, handleGenerateCarousel);
 
 // Polling endpoint for the async jobs the three routes above now enqueue
 // instead of running synchronously - see generationJob.service.ts.
 app.get('/api/jobs/:id', requireAuth, handleGetJob);
 
 // Cache & Cost Control endpoints
-app.post('/api/cache/check', requireAuth, handleCacheCheck);
-app.post('/api/cache/store', requireAuth, handleCacheStore);
+app.post('/api/cache/check', requireAuth, validate, handleCacheCheck);
+app.post('/api/cache/store', requireAuth, validate, handleCacheStore);
 app.get('/api/usage/stats', requireAuth, handleUsageStats);
-app.post('/api/usage/reset', requireAuth, handleUsageReset);
-app.post('/api/usage/tier', requireAuth, handleSetTier);
+app.post('/api/usage/reset', requireAuth, requireRole('admin'), validate, handleUsageReset);
+app.post('/api/usage/tier', requireAuth, requireRole('admin'), validate, handleSetTier);
 
 // Asset Library & History endpoints
-app.get('/api/assets', requireAuth, handleListAssets);
-app.post('/api/assets', requireAuth, handleCreateAsset);
+app.get('/api/assets', requireAuth, validate, handleListAssets);
+app.post('/api/assets', requireAuth, validate, handleCreateAsset);
 app.get('/api/assets/:id', requireAuth, handleGetAsset);
-app.put('/api/assets/:id', requireAuth, handleUpdateAsset);
+app.put('/api/assets/:id', requireAuth, validate, handleUpdateAsset);
 app.get('/api/assets/:id/download', requireAuth, handleDownloadAsset);
 app.get('/api/assets/:id/raw-background', requireAuth, handleGetAssetRawBackground);
+app.get('/api/assets/:id/versions', requireAuth, handleListAssetVersions);
+app.get('/api/assets/:id/versions/:versionId/image', requireAuth, handleGetAssetVersionImage);
+app.post('/api/assets/:id/versions/:versionId/restore', requireAuth, handleRestoreAssetVersion);
 
 // Observability & Telemetry endpoints
 // /metrics stays public - it's the standard Prometheus scrape target, scraped without a token.
 app.get('/metrics', handlePrometheusMetrics);
 app.get('/api/observability/dashboard', requireAuth, handleGrafanaDashboardData);
-app.post('/api/observability/test-failure', requireAuth, requireRole('admin'), handleInjectTestFailure);
+app.post('/api/observability/test-failure', requireAuth, requireRole('admin'), validate, handleInjectTestFailure);
 
 // Standard status health endpoint
+app.get('/api/openapi.json', (req, res) => {
+  res.status(200).json(buildOpenApi());
+});
+
 app.get('/health', (req, res) => {
   res.status(200).json({ status: 'ok' });
 });

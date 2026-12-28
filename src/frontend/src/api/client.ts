@@ -152,6 +152,29 @@ export async function getAssetRawBackgroundBlobUrl(assetId: string): Promise<str
   return URL.createObjectURL(blob);
 }
 
+export interface AssetVersion {
+  id: string;
+  mimeType: string;
+  fileSize: number;
+  replacedAt: string;
+}
+
+/** Earlier versions of an edited image, newest first. */
+export async function fetchAssetVersions(assetId: string): Promise<AssetVersion[]> {
+  return (await apiRequestJson<{ versions?: AssetVersion[] }>(`/api/assets/${assetId}/versions`)).versions || [];
+}
+
+export async function getAssetVersionBlobUrl(assetId: string, versionId: string): Promise<string> {
+  const response = await apiRequest(`/api/assets/${assetId}/versions/${versionId}/image`);
+  if (!response.ok) throw new Error(`Failed to load version (${response.status})`);
+  return URL.createObjectURL(await response.blob());
+}
+
+/** Brings an earlier version back; the current one becomes an earlier version. */
+export async function restoreAssetVersion<T>(assetId: string, versionId: string): Promise<T> {
+  return (await apiRequestJson<{ asset: T }>(`/api/assets/${assetId}/versions/${versionId}/restore`, { method: 'POST' })).asset;
+}
+
 function blobToDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();

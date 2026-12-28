@@ -2,7 +2,10 @@ import React, { useEffect, useRef, useState } from 'react';
 import gsap from 'gsap';
 import { useGSAP } from '@gsap/react';
 import { Spinner } from '../ui/Spinner';
-import { apiRequest, apiRequestJson, getAssetBlobUrl, getAssetRawBackgroundBlobUrl, saveAssetEdit } from '../../api/client';
+import {
+  apiRequest, apiRequestJson, getAssetBlobUrl, getAssetRawBackgroundBlobUrl, saveAssetEdit,
+  AssetVersion, fetchAssetVersions, getAssetVersionBlobUrl, restoreAssetVersion,
+} from '../../api/client';
 import { CloseIcon, ImageIcon } from '../icons';
 import { prefersReducedMotion } from '../../lib/motion';
 import { AssetEditor, EditableTextLayer, EditorState, buildDefaultTextLayers } from '../editor/AssetEditor';
@@ -52,14 +55,15 @@ function relativeTime(iso: string): string {
 // helper (getAssetBlobUrl already attaches the Authorization header a plain
 // <img src="/api/assets/:id/download"> can't) and revokes the object URL on
 // unmount so repeatedly opening/closing the grid doesn't leak memory.
-const AssetThumbnail: React.FC<{ assetId: string; alt: string; className: string }> = ({ assetId, alt, className }) => {
+// Pass `key={asset.filePath}` so it reloads when the image is edited or restored.
+const AssetThumbnail: React.FC<{ assetId: string; versionId?: string; alt: string; className: string }> = ({ assetId, versionId, alt, className }) => {
   const [url, setUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     let objectUrl: string | null = null;
     let cancelled = false;
-    getAssetBlobUrl(assetId)
+    (versionId ? getAssetVersionBlobUrl(assetId, versionId) : getAssetBlobUrl(assetId))
       .then((blobUrl) => {
         if (cancelled) return;
         objectUrl = blobUrl;
@@ -72,7 +76,7 @@ const AssetThumbnail: React.FC<{ assetId: string; alt: string; className: string
       cancelled = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [assetId]);
+  }, [assetId, versionId]);
 
   if (failed) {
     return (
@@ -85,6 +89,69 @@ const AssetThumbnail: React.FC<{ assetId: string; alt: string; className: string
     return <div className={`${className} bg-brand-sunken animate-pulse`} />;
   }
   return <img src={url} alt={alt} className={`${className} object-cover`} />;
+};
+
+/** Earlier versions of an edited image, with a button to bring each one back. */
+const PreviousVersions: React.FC<{ asset: AssetRecord; onRestored: (asset: AssetRecord) => void }> = ({ asset, onRestored }) => {
+  const [versions, setVersions] = useState<AssetVersion[]>([]);
+  const [restoringId, setRestoringId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  // filePath changes on every edit or restore, which is when the list changes.
+  useEffect(() => {
+    let cancelled = false;
+    fetchAssetVersions(asset.id)
+      .then((list) => !cancelled && setVersions(list))
+      .catch(() => !cancelled && setError('Could not load previous versions.'));
+    return () => {
+      cancelled = true;
+    };
+  }, [asset.id, asset.filePath]);
+
+  const handleRestore = async (versionId: string) => {
+    setError(null);
+    setRestoringId(versionId);
+    try {
+      onRestored(await restoreAssetVersion<AssetRecord>(asset.id, versionId));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not restore this version.');
+    } finally {
+      setRestoringId(null);
+    }
+  };
+
+  if (versions.length === 0 && !error) return null;
+  return (
+    <div>
+      <span className="text-xs text-brand-muted font-medium block uppercase tracking-wide">Previous versions</span>
+      {error && <p role="alert" className="text-xs text-state-danger-text mt-1">{error}</p>}
+      <ul className="flex gap-3 overflow-x-auto mt-2 pb-1">
+        {versions.map((version) => {
+          const when = new Date(version.replacedAt).toLocaleString();
+          return (
+            <li key={version.id} className="w-24 shrink-0 text-center">
+              <AssetThumbnail
+                assetId={asset.id}
+                versionId={version.id}
+                alt={`Version replaced ${when}`}
+                className="w-24 h-24 rounded-md border border-brand-border"
+              />
+              <span className="text-[10px] text-brand-faint block mt-1">{when}</span>
+              <button
+                type="button"
+                onClick={() => handleRestore(version.id)}
+                disabled={restoringId !== null}
+                aria-label={`Restore version replaced ${when}`}
+                className="btn-secondary text-[10px] px-2 py-1 mt-1 w-full disabled:opacity-50"
+              >
+                {restoringId === version.id ? 'Restoring…' : 'Restore'}
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
 };
 
 interface EditingAsset {
@@ -339,6 +406,7 @@ export const AssetsLibraryView: React.FC = () => {
               >
                 <div>
                   <AssetThumbnail
+                    key={asset.filePath}
                     assetId={asset.id}
                     alt={asset.name}
                     className="w-full aspect-square rounded-md mb-3"
@@ -378,7 +446,7 @@ export const AssetsLibraryView: React.FC = () => {
 
       {selectedAsset && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-brand-ink/50 backdrop-blur-sm p-4">
-          <div className="panel p-6 max-w-md w-full space-y-5 relative">
+          <div className="panel p-6 max-w-md w-full space-y-5 relative max-h-full overflow-y-auto">
             <div className="flex items-center justify-between border-b border-brand-border pb-3">
               <h3 className="font-semibold text-brand-text text-base">Asset detail</h3>
               <button
@@ -392,6 +460,7 @@ export const AssetsLibraryView: React.FC = () => {
             </div>
 
             <AssetThumbnail
+              key={selectedAsset.filePath}
               assetId={selectedAsset.id}
               alt={selectedAsset.name}
               className="w-full max-h-72 rounded-md border border-brand-border"
@@ -421,6 +490,15 @@ export const AssetsLibraryView: React.FC = () => {
                 </p>
               </div>
             </div>
+
+            <PreviousVersions
+              key={selectedAsset.id}
+              asset={selectedAsset}
+              onRestored={(restored) => {
+                setSelectedAsset(restored);
+                setAssets((list) => list.map((a) => (a.id === restored.id ? restored : a)));
+              }}
+            />
 
             <div className="pt-2 flex gap-3">
               {EDITABLE_TYPES.has(selectedAsset.type) && (

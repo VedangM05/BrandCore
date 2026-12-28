@@ -281,6 +281,64 @@ describe('Asset Library & History Module Integration Tests', () => {
     });
   });
 
+  describe('Restoring an earlier version', () => {
+    const url = (id: string, rest = '') => `/api/assets/${id}/versions${rest}`;
+    const png = (text: string) => `data:image/png;base64,${Buffer.from(text).toString('base64')}`;
+    const get = (path: string, auth = authHeader) => request(app).get(path).set('Authorization', auth);
+    const restore = (id: string, versionId: string, auth = authHeader) =>
+      request(app).post(url(id, `/${versionId}/restore`)).set('Authorization', auth);
+    const row = async (id: string) => (await query('SELECT file_path, mime_type, file_size, meta_data FROM assets WHERE id = $1', [id])).rows[0];
+
+    it('swaps versions, details included, and can be undone', async () => {
+      const id = sampleAssetIds[10];
+      const original = await row(id);
+      await request(app).put(`/api/assets/${id}`).set('Authorization', authHeader).send({ imageDataUrl: png('EDITED'), metaData: { note: 'edited' } });
+      const edited = await row(id);
+
+      const [version] = (await get(url(id))).body.versions;
+      expect(version).toEqual({ id: version.id, mimeType: original.mime_type, fileSize: original.file_size, replacedAt: expect.any(String) });
+      const image = await get(url(id, `/${version.id}/image`));
+      expect(Buffer.from(image.body).toString()).toBe('FAKE_IMAGE_DATA_CONTENT_10');
+
+      const res = await restore(id, version.id);
+      expect(res.status).toBe(200);
+      expect(res.body.asset.metaData).toEqual(original.meta_data);
+      expect(await row(id)).toEqual(original);
+
+      const after = (await get(url(id))).body.versions;
+      expect(after).toHaveLength(1);
+      expect((await restore(id, after[0].id)).status).toBe(200);
+      expect(await row(id)).toEqual(edited);
+      if (!process.env.CLOUDINARY_URL) fs.unlinkSync(edited.file_path);
+    });
+
+    it('restores once when the button is pressed twice, losing nothing', async () => {
+      const id = sampleAssetIds[11];
+      const original = await row(id);
+      await request(app).put(`/api/assets/${id}`).set('Authorization', authHeader).send({ imageDataUrl: png('EDITED') });
+      const edited = await row(id);
+      const [version] = (await get(url(id))).body.versions;
+      const results = await Promise.all([1, 2, 3].map(() => restore(id, version.id)));
+      expect(results.map((r) => r.status).sort()).toEqual([200, 404, 404]);
+      expect(await row(id)).toEqual(original);
+      const saved = await query('SELECT file_path FROM asset_versions WHERE asset_id = $1', [id]);
+      expect(saved.rows).toEqual([{ file_path: edited.file_path }]);
+      if (!process.env.CLOUDINARY_URL) fs.unlinkSync(edited.file_path);
+    });
+
+    it("hides versions from other users and refuses another image's version", async () => {
+      const id = sampleAssetIds[11];
+      const [version] = (await get(url(id))).body.versions;
+      const other = await getTestAuthHeader('admin@brandcore.com', 'password123');
+      const before = await row(id);
+      expect((await get(url(id), other)).status).toBe(404);
+      expect((await get(url(id, `/${version.id}/image`), other)).status).toBe(404);
+      expect((await restore(id, version.id, other)).status).toBe(404);
+      expect((await restore(sampleAssetIds[12], version.id)).status).toBe(404);
+      expect(await row(id)).toEqual(before);
+    });
+  });
+
   // Scenario 6: Re-editing a saved asset from the Asset Library
   // (GET /api/assets/:id/raw-background)
   describe('Scenario 6: Raw background retrieval for re-editing', () => {

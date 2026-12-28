@@ -5,9 +5,6 @@ import { resolveBrandDna } from '../services/brandDna.service';
 export async function handleCreativeGenerate(req: Request, res: Response, next: NextFunction) {
   const { brandDnaId, prompt, forceScoreSequence, channel } = req.body;
 
-  if (!brandDnaId || !prompt) {
-    return res.status(400).json({ error: 'Missing brandDnaId or prompt parameter' });
-  }
   if (!req.user) {
     return res.status(401).json({ error: 'Authentication required' });
   }
@@ -32,9 +29,6 @@ export async function handleCreativeGenerate(req: Request, res: Response, next: 
 export async function handleCreativeIdeas(req: Request, res: Response, next: NextFunction) {
   const { brandDnaId } = req.query;
 
-  if (!brandDnaId) {
-    return res.status(400).json({ error: 'Missing brandDnaId query parameter' });
-  }
   if (!req.user) {
     return res.status(401).json({ error: 'Authentication required' });
   }

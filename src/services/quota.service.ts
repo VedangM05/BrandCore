@@ -8,11 +8,15 @@ export interface TierLimits {
   monthlyTokenLimit: number;
 }
 
-const TIER_DEFINITIONS: Record<string, TierLimits> = {
+const TIER_DEFINITIONS = {
   free: { monthlyCostLimit: 1.00, monthlyTokenLimit: 10000 },
   pro: { monthlyCostLimit: 50.00, monthlyTokenLimit: 500000 },
   enterprise: { monthlyCostLimit: 500.00, monthlyTokenLimit: 5000000 }
-};
+} satisfies Record<string, TierLimits>;
+
+export type Tier = keyof typeof TIER_DEFINITIONS;
+export const TIERS = Object.keys(TIER_DEFINITIONS) as [Tier, ...Tier[]];
+const limitsFor = (tier: string): TierLimits => TIER_DEFINITIONS[tier as Tier] || TIER_DEFINITIONS.free;
 
 export interface QuotaCheckResult {
   allowed: boolean;
@@ -29,6 +33,13 @@ const inMemoryUserUsage = new Map<string, { currentCostUsd: number; currentToken
 
 export function resetInMemoryUsage(): void {
   inMemoryUserUsage.clear();
+}
+
+/** Sets a user's recorded usage back to zero. The usage_logs history is kept. */
+export async function resetUserUsage(userId: string): Promise<boolean> {
+  inMemoryUserUsage.delete(userId);
+  const res = await query('UPDATE users SET current_cost_usd = 0, current_tokens_used = 0 WHERE id = $1', [userId]);
+  return res.rowCount === 1;
 }
 
 /**
@@ -72,7 +83,7 @@ export async function checkQuota(
       }
     }
 
-    const limits = TIER_DEFINITIONS[tier] || TIER_DEFINITIONS.free;
+    const limits = limitsFor(tier);
     const isCostBreached = (currentCostUsd + estimatedCostUsd) > limits.monthlyCostLimit;
     const isTokenBreached = (currentTokens + estimatedTokens) > limits.monthlyTokenLimit;
 
@@ -146,7 +157,7 @@ export async function recordUsage(
  * Sets a user's tier for testing or administration.
  */
 export async function setUserTier(userId: string, tier: string): Promise<void> {
-  const limits = TIER_DEFINITIONS[tier] || TIER_DEFINITIONS.free;
+  const limits = limitsFor(tier);
   const existing = inMemoryUserUsage.get(userId) || { currentCostUsd: 0, currentTokens: 0, tier };
   existing.tier = tier;
   inMemoryUserUsage.set(userId, existing);

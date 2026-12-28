@@ -14,10 +14,6 @@ import {
 export async function handleRegister(req: Request, res: Response): Promise<void> {
   try {
     const { email, password } = req.body;
-    if (!email || !password) {
-      res.status(400).json({ error: 'Email and password are required' });
-      return;
-    }
     // SECURITY: never accept `role` from this public, unauthenticated
     // request body - this used to destructure req.body.role and pass it
     // straight through to registerUser(), letting anyone self-register as
@@ -64,10 +60,6 @@ export async function handleRegister(req: Request, res: Response): Promise<void>
 export async function handleLogin(req: Request, res: Response): Promise<void> {
   try {
     const { email, password } = req.body;
-    if (!email || !password) {
-      res.status(400).json({ error: 'Email and password are required' });
-      return;
-    }
     const tokens = await authenticateUser(email, password);
     res.status(200).json(tokens);
   } catch (error: any) {
@@ -83,10 +75,6 @@ export async function handleLogin(req: Request, res: Response): Promise<void> {
 export async function handleGoogleAuth(req: Request, res: Response): Promise<void> {
   try {
     const { accessToken } = req.body;
-    if (!accessToken) {
-      res.status(400).json({ error: 'accessToken is required' });
-      return;
-    }
     const session = await authenticateWithGoogle(accessToken);
     res.status(200).json(session);
   } catch (error: any) {
@@ -112,10 +100,6 @@ export async function handleGoogleAuth(req: Request, res: Response): Promise<voi
 export async function handleVerifyEmail(req: Request, res: Response): Promise<void> {
   try {
     const token = (req.query.token as string) || req.body?.token;
-    if (!token) {
-      res.status(400).json({ error: 'Token is required' });
-      return;
-    }
     const result = await verifyEmailToken(token);
     if (!result.success) {
       res.status(400).json({ error: 'This verification link is invalid or has expired. Request a new one and try again.' });
@@ -148,10 +132,6 @@ export async function handleResendVerification(req: Request, res: Response): Pro
 export async function handleForgotPassword(req: Request, res: Response): Promise<void> {
   try {
     const { email } = req.body;
-    if (!email) {
-      res.status(400).json({ error: 'Email is required' });
-      return;
-    }
     await requestPasswordReset(email);
     // Identical response whether or not the email exists/has a local
     // account - see requestPasswordReset's docstring for why.
@@ -167,10 +147,6 @@ export async function handleForgotPassword(req: Request, res: Response): Promise
 export async function handleResetPassword(req: Request, res: Response): Promise<void> {
   try {
     const { token, newPassword } = req.body;
-    if (!token || !newPassword) {
-      res.status(400).json({ error: 'Token and new password are required' });
-      return;
-    }
     await resetPassword(token, newPassword);
     res.status(200).json({ success: true, message: 'Password reset successfully. Please sign in with your new password.' });
   } catch (error: any) {
@@ -204,10 +180,6 @@ export async function handleLogout(req: Request, res: Response): Promise<void> {
 export async function handleRefresh(req: Request, res: Response): Promise<void> {
   try {
     const { refreshToken } = req.body;
-    if (!refreshToken) {
-      res.status(400).json({ error: 'Refresh token is required' });
-      return;
-    }
     const tokens = await rotateRefreshToken(refreshToken);
     res.status(200).json(tokens);
   } catch (error: any) {

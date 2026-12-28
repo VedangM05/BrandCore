@@ -35,7 +35,8 @@ BrandCore is an enterprise-grade AI-powered brand intelligence, creative campaig
 │   │   └── observability.controller.ts # Prometheus & Grafana dashboard metrics handlers
 │   ├── db/                           # Database client pool, scripts & schema definitions
 │   │   ├── index.ts                  # PostgreSQL pool and cleanup helper
-│   │   └── schema.sql                # DDL statements for users, campaigns, assets, usage_logs
+│   │   ├── migrate.ts                # `npm run migrate`
+│   │   └── migrations/               # Numbered SQL files, each applied once
 │   ├── middleware/                   # Express middleware
 │   │   └── quota.middleware.ts       # Hard programmatic usage tier ceiling middleware
 │   ├── services/                     # Business services
@@ -165,10 +166,10 @@ npm run start
 
 | Part | Runs on | Updated by |
 | :--- | :--- | :--- |
-| Frontend & API | Vercel | Pushing to `main` (even if tests fail, so check them on a branch first) |
+| Frontend & API | Vercel | Pushing to `main`; waits for GitHub's checks once set up (below) |
 | `vectorizer/` - turns text into vectors for website Q&A | AWS Lambda | Manually |
-| `crawler/` - reads websites during a scan | AWS Lambda | Manually |
-| `worker/` + `src/worker.ts` - generates images in the background | AWS Lambda | Manually |
+| `crawler/` - reads websites during a scan | AWS Lambda | GitHub Actions, once set up (below) |
+| `worker/` + `src/worker.ts` - generates images in the background | AWS Lambda | GitHub Actions, once set up (below) |
 
 Each Lambda function has a URL protected by a bearer token. Set these in Vercel:
 
@@ -178,10 +179,14 @@ Each Lambda function has a URL protected by a bearer token. Set these in Vercel:
 | Crawler | `CRAWLER_SERVICE_URL` | `CRAWLER_SERVICE_TOKEN` |
 | Image worker | `IMAGE_WORKER_URL` | `IMAGE_WORKER_TOKEN` |
 
-- **Updating a Lambda function**: build its image (the command is at the top of its Dockerfile), push it to Amazon ECR, then run `aws lambda update-function-code`. The vectoriser also needs `vectorizer/get_model.sh` run once first.
+- **Releasing from GitHub**: on `main`, once the tests pass, GitHub Actions applies database migrations, then updates the worker and crawler if their code changed. A version that doesn't start is replaced with the previous one. One-time setup:
+  1. **Database**: add the live `DATABASE_URL` as a repository secret named `PRODUCTION_DATABASE_URL`.
+  2. **AWS**: in CloudFormation (us-east-1), create a stack from `.github/aws-deploy-role.yml`, then save its `RoleArn` output as a repository variable named `AWS_DEPLOY_ROLE_ARN`. No AWS key is stored.
+  3. **Vercel**: under Settings > Build and Deployment > Deployment Checks, add the GitHub check `ready-to-release`.
+- **Releasing by hand**: `bash scripts/deploy-lambda.sh worker` (or `crawler`), after committing. For the vectoriser, run `vectorizer/get_model.sh` once, build its image (the command is in its Dockerfile), push it to Amazon ECR, then run `aws lambda update-function-code`.
 - **Image worker keys**: `bash worker/push-env.sh` copies the settings it needs from `.env`.
 - **Crawler**: on Lambda, set `CRAWLER_BROWSER_ARGS="--single-process --no-zygote"`.
-- **Database changes**: apply `src/db/schema.sql` changes to the live database yourself before deploying; nothing does it automatically.
+- **Database changes**: add a new numbered file to `src/db/migrations`, such as `0002_add_something.sql`, and never edit one that has been applied. The server and `npm run worker` apply new files when they start; `npm run migrate` does it on its own. The old version of the app keeps running until the release finishes, so add columns or tables first and remove old ones in a later release.
 - **Images**: require `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`. Free for about 95 square images a day, shared by all users; after that, image generation fails with a clear message until the next day.
 
 ---
@@ -189,6 +194,8 @@ Each Lambda function has a URL protected by a bearer token. Set these in Vercel:
 ## API Documentation
 
 All requests and responses are JSON. Every `/api` route except the sign-up and sign-in ones needs an `Authorization: Bearer <accessToken>` header. Access tokens last 15 minutes; use the refresh token to get a new pair.
+
+The full OpenAPI 3.1 document is at `GET /api/openapi.json`. It is generated from the same Zod schemas that check each request (`src/openapi.ts`). The main routes:
 
 | Method & path | What it does |
 | :--- | :--- |
@@ -204,7 +211,9 @@ All requests and responses are JSON. Every `/api` route except the sign-up and s
 | `GET /api/jobs/:id` | Check an image job |
 | `GET`, `POST /api/assets`, `GET`, `PUT /api/assets/:id` | List, save, read or replace images |
 | `GET /api/assets/:id/download` | Download an image |
+| `GET /api/assets/:id/versions`, `POST .../versions/:versionId/restore` | List an image's earlier versions, or bring one back |
 | `GET /api/usage/stats` | Your plan and usage |
+| `POST /api/usage/tier`, `/reset` | Change a user's plan or reset their usage (admins only) |
 | `GET /health`, `/metrics` | Health check and Prometheus metrics (no sign-in) |
 
 ### Sample requests
@@ -302,7 +311,7 @@ Errors use the matching HTTP status and an `error` message:
 
 ## Core Database Tables
 
-A simplified overview. `src/db/schema.sql` is the full, current schema, including `projects`, `generation_jobs` and `knowledge_chunks`.
+A simplified overview. `src/db/migrations` has the full, current schema, including `projects`, `generation_jobs` and `knowledge_chunks`.
 
 ```sql
 CREATE TABLE IF NOT EXISTS users (
@@ -421,12 +430,9 @@ CREATE INDEX IF NOT EXISTS idx_assets_created_at ON assets(created_at);
 
 ## What I Would Improve
 
-- **Plans and usage**: let only admins change plans and reset usage, and connect plans to real payments.
-- **Deployment**: update the AWS Lambda functions from GitHub Actions. Today only the website and API deploy automatically, and they do so even if tests fail.
-- **Database changes**: use versioned migrations instead of applying `schema.sql` by hand.
-- **Image checks**: the AI quality check catches stray lettering but can miss anatomy mistakes, such as an extra hand.
-- **API documentation**: generate an OpenAPI specification from the Zod schemas.
-- **Version history**: replaced images are kept, but there is no button to restore one yet.
+- **Plans and usage**: connect plans to real payments, and start each user's usage again every month.
+- **Deployment**: release the vectoriser from GitHub Actions too.
+- **API documentation**: describe responses as well as requests.
 
 ## AI Tools Used
 

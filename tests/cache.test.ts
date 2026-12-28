@@ -1,7 +1,7 @@
 import request from 'supertest';
 import IORedis from 'ioredis';
 import app from '../src/app';
-import { initializeDatabase, closeDatabase, cleanDatabase } from '../src/db';
+import { initializeDatabase, closeDatabase, cleanDatabase, query } from '../src/db';
 import { semanticCache, cacheLimits, __setCacheLimitsForTesting } from '../src/services/cache.service';
 import { resetInMemoryUsage, setUserTier } from '../src/services/quota.service';
 import { getTestAuthSession } from './helpers/testAuth';
@@ -146,39 +146,48 @@ describe('Caching & Cost Control Integration Tests', () => {
     });
   });
 
-  // Security regression (HANDOFF.md §22): POST /api/usage/tier used to
-  // accept `userId` straight from the request body with no check against
-  // the authenticated caller - any signed-in user could set *any other
-  // user's* quota tier (e.g. self-upgrading their own account to
-  // 'enterprise' for free, or targeting a known/guessed other user's id),
-  // since this route is only gated by requireAuth, not an ownership or
-  // role check. Found alongside the registration role-escalation bug via
-  // the same "does this trust client-supplied identity input" sweep.
-  describe('Scenario: Tier-setting authorization', () => {
-    it('allows a user to set their own tier', async () => {
-      const res = await request(app)
-        .post('/api/usage/tier')
-        .set('Authorization', authHeader)
-        .send({ userId: authUserId, tier: 'pro' });
-      expect(res.status).toBe(200);
+  // Any signed-in user could once give themselves a paid plan for free.
+  describe('Scenario: Only admins change plans and reset usage', () => {
+    const post = (path: string, auth: string, body: object) =>
+      request(app).post(`/api/usage/${path}`).set('Authorization', auth).send(body);
+    const account = async (userId: string) =>
+      (await query('SELECT tier, current_cost_usd::float AS cost, current_tokens_used AS tokens FROM users WHERE id = $1', [userId])).rows[0];
+
+    it('refuses a normal user, even for their own account', async () => {
+      const user = await getTestAuthSession('demo@brandcore.com', 'password123');
+      expect((await post('tier', user.authHeader, { userId: user.userId, tier: 'enterprise' })).status).toBe(403);
+      expect((await post('reset', user.authHeader, { userId: user.userId })).status).toBe(403);
+      expect((await post('reset', user.authHeader, {})).status).toBe(403);
+      expect((await account(user.userId)).tier).toBe('free');
     });
 
-    it('rejects a non-admin user setting a different user\'s tier', async () => {
-      const otherSession = await getTestAuthSession('demo@brandcore.com', 'password123');
-      const res = await request(app)
-        .post('/api/usage/tier')
-        .set('Authorization', otherSession.authHeader)
-        .send({ userId: authUserId, tier: 'enterprise' });
-      expect(res.status).toBe(403);
+    it('lets an admin change a plan and reset one user without touching others', async () => {
+      const user = await getTestAuthSession('demo@brandcore.com', 'password123');
+      await query('UPDATE users SET current_cost_usd = 0.9, current_tokens_used = 900');
+      expect((await post('tier', authHeader, { userId: user.userId, tier: 'pro' })).status).toBe(200);
+      expect((await post('reset', authHeader, { userId: user.userId })).status).toBe(200);
+      expect(await account(user.userId)).toEqual({ tier: 'pro', cost: 0, tokens: 0 });
+      expect(await account(authUserId)).toMatchObject({ cost: 0.9, tokens: 900 });
     });
 
-    it('allows an admin to set another user\'s tier', async () => {
-      const adminSession = await getTestAuthSession('admin@brandcore.com', 'password123');
-      const res = await request(app)
-        .post('/api/usage/tier')
-        .set('Authorization', adminSession.authHeader)
-        .send({ userId: authUserId, tier: 'enterprise' });
-      expect(res.status).toBe(200);
+    it('rejects an unknown plan or user', async () => {
+      expect((await post('tier', authHeader, { userId: authUserId, tier: 'platinum' })).status).toBe(400);
+      expect((await post('reset', authHeader, { userId: '00000000-0000-4000-8000-000000000000' })).status).toBe(404);
+    });
+
+    it('ignores a made-up cost estimate, and refuses negative recorded costs', async () => {
+      await query('UPDATE users SET current_cost_usd = 5');
+      process.env.NODE_ENV = 'production';
+      try {
+        const res = await request(app).post('/api/creative/generate').set('Authorization', authHeader)
+          .send({ brandDnaId: 'x', prompt: 'y', estimatedCostUsd: -1000, estimatedTokens: -100000 });
+        expect(res.status).toBe(429);
+      } finally {
+        process.env.NODE_ENV = 'test';
+      }
+      const store = await request(app).post('/api/cache/store').set('Authorization', authHeader)
+        .send({ key: 'k', data: { a: 1 }, costUsd: -1000 });
+      expect(store.status).toBe(400);
     });
   });
 

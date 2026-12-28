@@ -1,0 +1,73 @@
+# Lets GitHub Actions, on this repository's main branch only, release the worker
+# and crawler without a stored AWS key. Create it once: AWS console >
+# CloudFormation (us-east-1) > Create stack > Upload this file. Then copy the
+# RoleArn output into the GitHub repository variable AWS_DEPLOY_ROLE_ARN.
+AWSTemplateFormatVersion: '2010-09-09'
+Parameters:
+  Repository:
+    Type: String
+    Default: VedangM05/BrandCore
+  CreateProvider:
+    Type: String
+    Default: 'yes'
+    AllowedValues: ['yes', 'no']
+    Description: Choose "no" if IAM > Identity providers already lists token.actions.githubusercontent.com
+Conditions:
+  NeedsProvider: !Equals [!Ref CreateProvider, 'yes']
+Resources:
+  GitHubProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: NeedsProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+  DeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: sts:AssumeRoleWithWebIdentity
+            Principal:
+              Federated: !If
+                - NeedsProvider
+                - !Ref GitHubProvider
+                - !Sub arn:aws:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub repo:${Repository}:ref:refs/heads/main
+      Policies:
+        - PolicyName: release-worker-and-crawler
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: '*'
+              - Effect: Allow
+                Action:
+                  - ecr:BatchCheckLayerAvailability
+                  - ecr:BatchGetImage
+                  - ecr:CompleteLayerUpload
+                  - ecr:DescribeImages
+                  - ecr:GetDownloadUrlForLayer
+                  - ecr:InitiateLayerUpload
+                  - ecr:PutImage
+                  - ecr:UploadLayerPart
+                Resource:
+                  - !Sub arn:aws:ecr:${AWS::Region}:${AWS::AccountId}:repository/brandcore-worker
+                  - !Sub arn:aws:ecr:${AWS::Region}:${AWS::AccountId}:repository/brandcore-crawler
+              - Effect: Allow
+                Action:
+                  - lambda:GetFunction
+                  - lambda:GetFunctionConfiguration
+                  - lambda:GetFunctionUrlConfig
+                  - lambda:UpdateFunctionCode
+                Resource:
+                  - !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:brandcore-worker
+                  - !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:brandcore-crawler
+Outputs:
+  RoleArn:
+    Value: !GetAtt DeployRole.Arn

@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { trace, SpanStatusCode } from '@opentelemetry/api';
-import { listAssets, getAssetById, createAsset, getAssetStream, updateAsset, AssetRecord } from '../services/asset.service';
+import { listAssets, getAssetById, createAsset, getAssetStream, updateAsset, listAssetVersions, restoreAssetVersion, AssetRecord } from '../services/asset.service';
 
 const DATA_URL_PATTERN = /^data:(image\/(?:png|jpeg|jpg|webp));base64,(.+)$/;
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024; // 15MB decoded - generous for a full-res canvas export
@@ -71,9 +71,6 @@ export async function handleGetAsset(req: Request, res: Response, next: NextFunc
 export async function handleCreateAsset(req: Request, res: Response, next: NextFunction) {
   const { brandDnaId, campaignId, name, type, filePath, mimeType, fileSize, tags, metaData } = req.body;
 
-  if (!brandDnaId || !name || !type || !filePath) {
-    return res.status(400).json({ error: 'Missing required parameters: brandDnaId, name, type, or filePath' });
-  }
   if (!req.user) {
     return res.status(401).json({ error: 'Authentication required' });
   }
@@ -169,6 +166,45 @@ export async function handleGetAssetRawBackground(req: Request, res: Response, n
     res.setHeader('Content-Type', asset.mimeType || 'image/jpeg');
     res.setHeader('Content-Length', fileSize.toString());
     stream.pipe(res);
+  } catch (error) {
+    next(error);
+  }
+}
+
+/** Earlier versions of an image, newest first. File paths stay server-side. */
+export async function handleListAssetVersions(req: Request, res: Response, next: NextFunction) {
+  try {
+    const asset = await loadOwnedAsset(req.params.id, req.user!.userId, res);
+    if (!asset) return;
+    const versions = await listAssetVersions(asset.id);
+    return res.status(200).json({ versions: versions.map(({ filePath, ...v }) => v) });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function handleGetAssetVersionImage(req: Request, res: Response, next: NextFunction) {
+  try {
+    const asset = await loadOwnedAsset(req.params.id, req.user!.userId, res);
+    if (!asset) return;
+    const version = (await listAssetVersions(asset.id)).find((v) => v.id === req.params.versionId);
+    if (!version) return res.status(404).json({ error: 'Version not found' });
+    const { stream, fileSize } = await getAssetStream(version.filePath);
+    res.setHeader('Content-Type', version.mimeType);
+    res.setHeader('Content-Length', fileSize.toString());
+    stream.pipe(res);
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function handleRestoreAssetVersion(req: Request, res: Response, next: NextFunction) {
+  try {
+    const asset = await loadOwnedAsset(req.params.id, req.user!.userId, res);
+    if (!asset) return;
+    const restored = await restoreAssetVersion(asset.id, req.params.versionId);
+    if (!restored) return res.status(404).json({ error: 'Version not found' });
+    return res.status(200).json({ success: true, asset: restored });
   } catch (error) {
     next(error);
   }

@@ -78,6 +78,18 @@ describe('Coordinator Agent (LangGraph) integration', () => {
     expect(campaignRow.rows).toHaveLength(1);
   }, 60000);
 
+  // This route used to skip the check that /api/dna/scan had.
+  it.each(['/api/coordinator/run', '/api/dna/scan'])('%s refuses internal addresses before scanning', async (path) => {
+    process.env.NODE_ENV = 'production'; // the check is off in tests
+    try {
+      const res = await request(app).post(path).set('Authorization', authHeader).send({ url: 'http://169.254.169.254/latest/meta-data' });
+      expect(res.status).toBe(400);
+    } finally {
+      process.env.NODE_ENV = 'test';
+    }
+    expect((await query('SELECT 1 FROM crawl_jobs')).rows).toHaveLength(0);
+  });
+
   it('rejects a missing url with 400', async () => {
     const res = await request(app).post('/api/coordinator/run').set('Authorization', authHeader).send({});
     expect(res.status).toBe(400);

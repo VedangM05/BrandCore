@@ -1,3 +1,7 @@
+-- Everything up to the switch to versioned migrations (was src/db/schema.sql).
+-- Safe to run on a database that already has these tables, which is how the
+-- live one adopts migrations. Don't edit it: add a new numbered file instead.
+
 -- Database schema for BrandCore Auth & User Management module
 
 CREATE TABLE IF NOT EXISTS users (

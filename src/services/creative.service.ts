@@ -381,6 +381,15 @@ async function callGeminiVisionJSON<T>(
   return null;
 }
 
+/** Mistakes the vision model listed, plus anyone it counted too many limbs on. */
+export function anatomyMistakes(parsed: any): string[] {
+  const listed = (Array.isArray(parsed?.anatomy) ? parsed.anatomy : []).filter((m: any) => typeof m === 'string' && m.trim());
+  const counted = (Array.isArray(parsed?.people) ? parsed.people : []).flatMap((p: any) =>
+    ['hands', 'arms', 'legs'].filter((part) => Number(p?.[part]) > 2).map((part) => `${p.who || 'a person'} has ${p[part]} ${part}`)
+  );
+  return [...listed, ...counted];
+}
+
 /**
  * Brand QA for a *generated image*, not text. Unlike runQaCheckerNode (which
  * only ever judges the copywriter's text output), image generation
@@ -405,7 +414,8 @@ export async function runImageBrandQaNode(imageBuffer: Buffer, brandDna: any, mi
     const prompt = `You are a brand QA reviewer for "${brandName}" (tone of voice: ${tone}; brand colors: ${colors.join(', ') || 'none specified'}).
 Judge whether the attached generated commercial photography image is usable. Reject only for real defects: garbled/mangled text, letters, or logos accidentally rendered into the scene; disfigured or anatomically wrong subjects; broken or nonsensical objects; or a scene whose mood actively clashes with the brand's tone. Do not reject an image just for being generic or unremarkable if it is otherwise competently rendered and text-free.
 First list any lettering or logos on walls, signs, products, clothing or devices, checking the background and edges too (what is shown on a screen doesn't count). If there are any, the score is 50 or less.
-Respond ONLY with valid JSON, no markdown, no code fences, fields in this order: {"lettering": "<what you found, or empty>", "score": <0-100 integer>, "feedback": "<one sentence>"}`;
+Then go through every person, including anyone only partly in view, such as hands reaching in from the edge. Follow each hand back along its arm to the body it belongs to, and count the hands, arms and legs that belong to that person. Also look for hands that belong to nobody, and hands without a normal thumb and four fingers. List every such mistake in "anatomy"; being cropped by the edge, hidden behind something or out of focus is not a mistake. If there are any, the score is 50 or less.
+Respond ONLY with valid JSON, no markdown, no code fences, fields in this order: {"lettering": "<what you found, or empty>", "people": [{"who": "<short description>", "hands": <integer>, "arms": <integer>, "legs": <integer>}], "anatomy": ["<mistake>"], "score": <0-100 integer>, "feedback": "<one sentence>"}`;
 
     const result = await callGeminiVisionJSON<ImageQaResult>(
       prompt,
@@ -413,8 +423,16 @@ Respond ONLY with valid JSON, no markdown, no code fences, fields in this order:
       `image QA for ${brandName}`,
       (parsed) => {
         if (typeof parsed.score !== 'number') return null;
-        const score = Math.max(0, Math.min(100, Math.round(parsed.score)));
-        return { isApproved: score >= 65, score, feedback: parsed.feedback || '' };
+        let score = Math.max(0, Math.min(100, Math.round(parsed.score)));
+        let feedback = parsed.feedback || '';
+        // The model can count three hands and still score the image highly, so
+        // its counts decide, not its score.
+        const mistakes = anatomyMistakes(parsed);
+        if (mistakes.length > 0 && score > 50) {
+          score = 50;
+          feedback = `Anatomy mistake: ${mistakes.join('; ')}`;
+        }
+        return { isApproved: score >= 65, score, feedback };
       }
     );
     if (result) return result;

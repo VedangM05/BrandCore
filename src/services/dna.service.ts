@@ -1,3 +1,4 @@
+import { checkUrlSafeToFetch } from './ssrf.service';
 import { trace, SpanStatusCode, Span } from '@opentelemetry/api';
 import { query } from '../db';
 import { spawn } from 'child_process';
@@ -132,13 +133,14 @@ export async function runDnaScan(url: string, userId: string): Promise<DnaScanRe
   return traceSpan('runDnaScan', async (span) => {
     span.setAttribute('dna.url', url);
 
-    let domain = 'unknown';
-    try {
-      const parsedUrl = new URL(url);
-      domain = parsedUrl.hostname;
-    } catch (err) {
-      throw new Error(`Invalid URL format: ${url}`);
+    // SECURITY: the SSRF guard lives here so every way of starting a scan gets
+    // it. It used to be in the /api/dna/scan controller only, which left
+    // /api/coordinator/run able to scan internal addresses.
+    const check = await checkUrlSafeToFetch(url);
+    if (!check.safe) {
+      throw Object.assign(new Error(check.reason || 'This URL cannot be scanned'), { status: 400 });
     }
+    const domain = new URL(url).hostname;
     span.setAttribute('dna.domain', domain);
 
     const jobRes = await query(

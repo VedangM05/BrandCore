@@ -1,15 +1,15 @@
 name: CI
 
-# Runs on every push and pull request. This is the "CD" half of CI/CD too -
-# the build-and-publish job below only runs after the full test job passes,
-# only on pushes to main, and only publishes a Docker image (to GitHub
-# Container Registry, free, using the repo's own built-in GITHUB_TOKEN - no
-# external account or paid service needed). It doesn't deploy that image
-# anywhere by itself: there's no live server this repo currently targets
-# (docker-compose.yml is documented as local/self-host - see HANDOFF.md
-# §11), so "deploy" stops at "produce a tagged, pullable image" until a real
-# target exists. Point a `docker pull` + restart at ghcr.io/<owner>/<repo>
-# from wherever you host it to finish the loop.
+# Tests every push and pull request. On main, once they pass:
+#   build-and-publish  puts the Docker image on GitHub Container Registry
+#   migrate            applies new database migrations (needs the
+#                      PRODUCTION_DATABASE_URL secret)
+#   deploy-lambda      updates the AWS functions whose code changed (needs the
+#                      AWS_DEPLOY_ROLE_ARN variable, see aws-deploy-role.yml)
+#   ready-to-release   passes only if the jobs above did. Vercel is set to wait
+#                      for it before it releases the website and API.
+# migrate and deploy-lambda are skipped until their secret/variable is set.
+# See "Deployment" in README.md.
 on:
   push:
     branches: ['**']
@@ -131,3 +131,57 @@ jobs:
           tags: |
             ghcr.io/${{ steps.image.outputs.name }}:latest
             ghcr.io/${{ steps.image.outputs.name }}:${{ github.sha }}
+
+  migrate:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency: production-migrate
+    env:
+      DATABASE_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+        if: env.DATABASE_URL != ''
+      - uses: actions/setup-node@v4
+        if: env.DATABASE_URL != ''
+        with:
+          node-version: '20'
+          cache: 'npm'
+      - if: env.DATABASE_URL != ''
+        run: npm ci && npm run migrate
+      - if: env.DATABASE_URL == ''
+        run: echo "::warning::PRODUCTION_DATABASE_URL is not set, so no migrations were applied."
+
+  deploy-lambda:
+    needs: [test, migrate]
+    if: vars.AWS_DEPLOY_ROLE_ARN != ''
+    # The functions run on arm64, so build there too.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # The vectoriser isn't here: its model takes over 8 GB of memory to
+        # build and rarely changes. Release it by hand (README.md).
+        name: [worker, crawler]
+    concurrency: production-${{ matrix.name }}
+    permissions:
+      contents: read
+      id-token: write # lets the job sign in to AWS without a stored key
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: us-east-1
+      - run: bash scripts/deploy-lambda.sh ${{ matrix.name }}
+
+  ready-to-release:
+    needs: [test, migrate, deploy-lambda]
+    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check that nothing failed
+        env:
+          FAILED: ${{ needs.test.result != 'success' || needs.migrate.result != 'success' || !contains(fromJSON('["success", "skipped"]'), needs.deploy-lambda.result) }}
+        run: test "$FAILED" = false

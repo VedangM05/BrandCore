@@ -14,9 +14,6 @@ import { createGenerationJob } from '../services/generationJob.service';
 export async function handleGenerateImage(req: Request, res: Response, next: NextFunction) {
   const { brandDnaId, scenePrompt, style, aspect } = req.body;
 
-  if (!brandDnaId || !scenePrompt) {
-    return res.status(400).json({ error: 'Missing brandDnaId or scenePrompt parameter' });
-  }
   if (!req.user) {
     return res.status(401).json({ error: 'Authentication required' });
   }
@@ -37,9 +34,6 @@ export async function handleGenerateImage(req: Request, res: Response, next: Nex
 export async function handleGeneratePost(req: Request, res: Response, next: NextFunction) {
   const { brandDnaId, prompt, channel, aspect } = req.body;
 
-  if (!brandDnaId || !prompt) {
-    return res.status(400).json({ error: 'Missing brandDnaId or prompt parameter' });
-  }
   if (!req.user) {
     return res.status(401).json({ error: 'Authentication required' });
   }
@@ -60,9 +54,6 @@ export async function handleGeneratePost(req: Request, res: Response, next: Next
 export async function handleGenerateCarousel(req: Request, res: Response, next: NextFunction) {
   const { brandDnaId, prompt, slideCount, aspect } = req.body;
 
-  if (!brandDnaId || !prompt) {
-    return res.status(400).json({ error: 'Missing brandDnaId or prompt parameter' });
-  }
   if (!req.user) {
     return res.status(401).json({ error: 'Authentication required' });
   }
@@ -71,7 +62,7 @@ export async function handleGenerateCarousel(req: Request, res: Response, next: 
     const job = await createGenerationJob(req.user.userId, 'photoshoot_carousel', {
       brandDnaId,
       prompt,
-      slideCount: slideCount ? parseInt(slideCount, 10) : undefined,
+      slideCount,
       aspect,
     });
     return res.status(202).json({ success: true, jobId: job.id, status: job.status });
