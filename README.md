@@ -186,7 +186,7 @@ Each Lambda function has a URL protected by a bearer token. Set these in Vercel:
 - **Releasing by hand**: `bash scripts/deploy-lambda.sh worker` (or `crawler`), after committing. For the vectoriser, run `vectorizer/get_model.sh` once, build its image (the command is in its Dockerfile), push it to Amazon ECR, then run `aws lambda update-function-code`.
 - **Image worker keys**: `bash worker/push-env.sh` copies the settings it needs from `.env`.
 - **Crawler**: on Lambda, set `CRAWLER_BROWSER_ARGS="--single-process --no-zygote"`.
-- **Database changes**: add a new numbered file to `src/db/migrations`, such as `0002_add_something.sql`, and never edit one that has been applied. The server and `npm run worker` apply new files when they start; `npm run migrate` does it on its own. The old version of the app keeps running until the release finishes, so add columns or tables first and remove old ones in a later release.
+- **Database changes**: add a new numbered file to `src/db/migrations`, such as `0002_add_something.sql`, and never edit one that has been applied. `npm run dev`, `npm run start` and `npm run worker` apply new files when they start. Vercel doesn't, so the live database gets them from GitHub Actions (set up above) or from `npm run migrate` with its `DATABASE_URL`. The old version of the app keeps running until the release finishes, so add columns or tables first and remove old ones in a later release.
 - **Images**: require `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`. Free for about 95 square images a day, shared by all users; after that, image generation fails with a clear message until the next day.
 
 ---
